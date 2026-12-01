@@ -2,6 +2,8 @@ require('dotenv').config();
 const { UserStore, handleUserErrors } = require('../models/user');
 const { CourseStore } = require('../models/course');
 const { generateToken } = require('../middleware/auth');
+const { TermsOfServiceStore } = require('../models/termsOfService');
+const { auditInfo } = require('./termsOfService');
 
 // Never send password hashes to the client
 const withoutPassword = ({ password, ...user }) => user;
@@ -22,6 +24,7 @@ const forViewer = (user, viewer) => {
 const users_route = (app) => {
 	const pool = app.locals.pool;
 	const store = new UserStore(pool);
+	const termsStore = new TermsOfServiceStore(pool);
 
 	/**
 	 * Get all users (admin endpoint)
@@ -84,6 +87,13 @@ const users_route = (app) => {
 				return res.status(400).json({ error: error.details[0].message });
 			}
 
+			// Accounts can't be created without agreeing to the Terms of Service
+			if (req.body.terms_accepted !== true) {
+				return res
+					.status(400)
+					.json({ error: 'You must accept the Terms of Service' });
+			}
+
 			// Check if email already exists
 			const emailExists = await store.emailExists(user.email);
 			if (emailExists) {
@@ -98,6 +108,20 @@ const users_route = (app) => {
 
 			// Create new user
 			const newUser = await store.create(user);
+
+			// Record their acceptance; if that fails, don't leave an account without one
+			const { cleanIpAddress, userAgent } = auditInfo(req);
+			try {
+				await termsStore.acceptTerms(
+					newUser.id,
+					process.env.CURRENT_TOS_VERSION || '1.0',
+					cleanIpAddress,
+					userAgent
+				);
+			} catch (termsError) {
+				await store.delete(newUser.id);
+				throw termsError;
+			}
 
 			// Generate JWT token
 			const token = generateToken(newUser);

@@ -7,6 +7,27 @@ const {
 /**
  * Terms of Service route handler - manages all ToS-related endpoints
  */
+/**
+ * IP address and user agent recorded with an acceptance, for the audit trail
+ */
+const auditInfo = (req) => {
+	const ipAddress =
+		req.headers['x-forwarded-for'] ||
+		req.headers['x-real-ip'] ||
+		req.connection.remoteAddress ||
+		req.socket.remoteAddress ||
+		req.ip ||
+		null;
+
+	// Clean up IPv6-mapped IPv4 addresses
+	const cleanIpAddress =
+		ipAddress && ipAddress.includes('::ffff:')
+			? ipAddress.replace('::ffff:', '')
+			: ipAddress;
+
+	return { ipAddress, cleanIpAddress, userAgent: req.get('User-Agent') || null };
+};
+
 const terms_route = (app) => {
 	const pool = app.locals.pool;
 	const store = new TermsOfServiceStore(pool);
@@ -62,20 +83,7 @@ const terms_route = (app) => {
 		const userId = parseInt(req.params.id);
 		const { version } = req.body;
 
-		// Get IP address and user agent for audit trail
-		const ipAddress = req.headers['x-forwarded-for'] || 
-						  req.headers['x-real-ip'] || 
-						  req.connection.remoteAddress || 
-						  req.socket.remoteAddress || 
-						  req.ip || 
-						  null;
-		
-		// Clean up IPv6-mapped IPv4 addresses
-		const cleanIpAddress = ipAddress && ipAddress.includes('::ffff:') 
-			? ipAddress.replace('::ffff:', '') 
-			: ipAddress;
-			
-		const userAgent = req.get('User-Agent') || null;
+		const { ipAddress, cleanIpAddress, userAgent } = auditInfo(req);
 
 		try {
 			const currentVersion =
@@ -297,3 +305,4 @@ const terms_route = (app) => {
 };
 
 module.exports = terms_route;
+module.exports.auditInfo = auditInfo;
