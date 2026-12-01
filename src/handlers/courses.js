@@ -770,6 +770,29 @@ const courses_route = (app) => {
 	};
 
 	/**
+	 * Reorder modules in a course
+	 * PUT /courses/:courseId/modules/reorder
+	 */
+	const reorderModules = async (req, res) => {
+		const { courseId } = req.params;
+		const { moduleOrders } = req.body; // [{moduleId: 1, newOrder: 2}, {moduleId: 2, newOrder: 1}]
+
+		if (!Array.isArray(moduleOrders)) {
+			return res.status(400).json({ error: 'moduleOrders must be an array' });
+		}
+
+		try {
+			const store = new CourseStore(req.app.locals.pool);
+			await store.reorderModules(parseInt(courseId), moduleOrders);
+
+			return res.status(200).json({ message: 'Modules reordered successfully' });
+		} catch (error) {
+			console.error('Reorder modules error:', error);
+			return res.status(500).json({ error: 'Failed to reorder modules' });
+		}
+	};
+
+	/**
 	 * Reorder lessons in a module
 	 * PUT /modules/:moduleId/lessons/reorder
 	 */
@@ -863,6 +886,12 @@ const courses_route = (app) => {
 		'/lessons/:lessonId/complete',
 		authenticationToken,
 		markLessonComplete
+	);
+	app.put(
+		'/courses/:courseId/modules/reorder',
+		authenticationToken,
+		requireAdmin,
+		reorderModules
 	);
 	// reorder and normalize lesson order
 	app.put(

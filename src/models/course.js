@@ -362,11 +362,17 @@ class CourseStore {
 	 * Takes an array of {lessonId, newOrder} pairs
 	 */
 	async reorderLessons(moduleId, lessonOrders) {
+		const client = await this.pool.connect();
 		try {
-			const client = await this.pool.connect();
-
 			// Start transaction
 			await client.query('BEGIN');
+
+			// (module_id, order_sequence) is unique, so park the moved lessons on
+			// negative positions first; otherwise two lessons briefly share one
+			await client.query(
+				'UPDATE lessons SET order_sequence = -order_sequence WHERE module_id = $1 AND id = ANY($2)',
+				[moduleId, lessonOrders.map(({ lessonId }) => lessonId)]
+			);
 
 			// Update each lesson's order
 			for (const { lessonId, newOrder } of lessonOrders) {
@@ -384,6 +390,38 @@ class CourseStore {
 			await client.query('ROLLBACK');
 			client.release();
 			throw new Error(`Could not reorder lessons: ${error}`);
+		}
+	}
+
+	/**
+	 * Reorder modules in a course
+	 */
+	async reorderModules(courseId, moduleOrders) {
+		const client = await this.pool.connect();
+		try {
+			await client.query('BEGIN');
+
+			// (course_id, order_sequence) is unique; park on negatives first, as for lessons
+			await client.query(
+				'UPDATE modules SET order_sequence = -order_sequence WHERE course_id = $1 AND id = ANY($2)',
+				[courseId, moduleOrders.map(({ moduleId }) => moduleId)]
+			);
+
+			for (const { moduleId, newOrder } of moduleOrders) {
+				await client.query(
+					'UPDATE modules SET order_sequence = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2 AND course_id = $3',
+					[newOrder, moduleId, courseId]
+				);
+			}
+
+			await client.query('COMMIT');
+			client.release();
+
+			return true;
+		} catch (error) {
+			await client.query('ROLLBACK');
+			client.release();
+			throw new Error(`Could not reorder modules: ${error}`);
 		}
 	}
 
