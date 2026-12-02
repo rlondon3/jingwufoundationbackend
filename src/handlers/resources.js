@@ -546,7 +546,7 @@ const resources_route = (app) => {
 	const getResourceWithMetaTags = (req, res) => {
 		const id = parseInt(req.params.id, 10);
 		if (!Number.isInteger(id)) return res.status(404).json({ error: 'Resource not found' });
-		res.redirect(301, `https://www.jingwupai.org/shop/resource/${id}`);
+		res.redirect(301, `https://www.jingwupai.org/publications/${id}`);
 	};
 
 	// ========================

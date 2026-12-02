@@ -879,7 +879,7 @@ const createShopCheckout = async (req, res) => {
 			],
 			application_context: {
 				return_url: `${process.env.FRONTEND_URL}/download-success?paypal=true`,
-				cancel_url: `${process.env.FRONTEND_URL}/shop`,
+				cancel_url: `${process.env.FRONTEND_URL}/publications`,
 				brand_name: 'Jing Wu Foundation',
 				user_action: 'CONTINUE',
 				shipping_preference: 'NO_SHIPPING',
