@@ -325,7 +325,7 @@ const blog_route = (app) => {
 	 * visitor and crawler is sent there; one URL and one set of metadata per post.
 	 */
 	const getPostWithMetaTags = (req, res) => {
-		res.redirect(301, `https://www.jingwupai.org/blog/${encodeURIComponent(req.params.slug)}`);
+		res.redirect(301, `https://www.jingwupai.org/articles/${encodeURIComponent(req.params.slug)}`);
 	};
 
 
