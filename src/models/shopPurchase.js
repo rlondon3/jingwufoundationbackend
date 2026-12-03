@@ -9,6 +9,8 @@ require('dotenv').config();
 const TABLES = {
 	stripe: { table: 'stripe_orders', ref: 'checkout_session_id' },
 	paypal: { table: 'paypal_orders', ref: 'paypal_order_id' },
+	// Free ebooks claimed with a newsletter sign-up gift code
+	gift: { table: 'newsletter_gifts', ref: 'code' },
 };
 
 const tableFor = (provider) => {
@@ -43,6 +45,14 @@ class ShopPurchaseStore {
 			   LEFT JOIN resources r ON r.id = p.resource_id
 			   WHERE p.resource_id IS NOT NULL AND p.payment_status = 'COMPLETED'
 			     AND p.deleted_at IS NULL
+			   UNION ALL
+			   SELECT 'gift', g.id, g.code,
+			          g.resource_id, r.title,
+			          0, 'USD',
+			          g.buyer_email, g.emailed_at, g.email_error, g.redeemed_at
+			   FROM newsletter_gifts g
+			   LEFT JOIN resources r ON r.id = g.resource_id
+			   WHERE g.resource_id IS NOT NULL AND g.redeemed_at IS NOT NULL
 			 ) purchases
 			 ORDER BY created_at DESC`
 		);

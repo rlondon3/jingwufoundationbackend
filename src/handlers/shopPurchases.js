@@ -7,6 +7,8 @@ const { authenticationToken, requireAdmin } = require('../middleware/auth');
 const { sendMail } = require('../utilis/mailer');
 const { generateResourcePdf, pdfFileName } = require('../utilis/resourcePdf');
 const { escapeHtml, COLORS, FONT, SANS, LOGO_URL } = require('../utilis/newsletterTemplate');
+const { normalizeGiftCode, maskEmail, getGiftOffer } = require('../utilis/newsletterGift');
+const { rateLimit } = require('../utilis/rateLimit');
 
 /**
  * Shop purchase delivery - email the buyer a PDF copy of what they bought
@@ -145,7 +147,7 @@ const index = async (req, res) => {
  */
 const resend = async (req, res) => {
 	const { provider } = req.params;
-	if (!['stripe', 'paypal'].includes(provider)) {
+	if (!['stripe', 'paypal', 'gift'].includes(provider)) {
 		return res.status(400).json({ error: 'Unknown provider' });
 	}
 	try {
@@ -191,7 +193,125 @@ const sendCopy = async (req, res) => {
 	}
 };
 
+// ========================
+// PUBLIC: NEWSLETTER GIFT CODES
+// ========================
+
+// Same rule as the shop page: published and for sale
+const isEbook = (resource) => resource && resource.is_published && Number(resource.price) > 0;
+
+const giftCodeError = async (pool, code) => {
+	const found = code
+		? await pool.query('SELECT redeemed_at FROM newsletter_gifts WHERE code = $1', [code])
+		: { rows: [] };
+	return found.rows[0]
+		? { status: 409, error: 'This gift code has already been used.' }
+		: { status: 404, error: "We couldn't find that gift code. Check it against your welcome email." };
+};
+
+/**
+ * Check a code before choosing a book; says where the book will be sent
+ * GET /shop/gift/:code
+ */
+const checkGift = async (req, res) => {
+	try {
+		const pool = req.app.locals.pool;
+		const code = normalizeGiftCode(req.params.code);
+		const gift = code
+			? await pool.query(
+					'SELECT buyer_email FROM newsletter_gifts WHERE code = $1 AND redeemed_at IS NULL',
+					[code]
+			  )
+			: { rows: [] };
+		if (!gift.rows[0]) {
+			const { status, error } = await giftCodeError(pool, code);
+			return res.status(status).json({ error });
+		}
+		if (!(await getGiftOffer(pool)).active) {
+			return res.status(410).json({ error: 'Sorry, the free ebook offer has ended.' });
+		}
+		res.json({ code, email: maskEmail(gift.rows[0].buyer_email) });
+	} catch (error) {
+		console.error('Gift code check failed:', error);
+		res.status(500).json({ error: 'Something went wrong. Please try again.' });
+	}
+};
+
+/**
+ * Claim one free ebook with a gift code. The code is used up by the claim
+ * and the PDF goes to the address that signed up. If the email fails the
+ * code is released, so it can be tried again.
+ * POST /shop/redeem-gift  { code, resource_id }
+ */
+const redeemGift = async (req, res) => {
+	const pool = req.app.locals.pool;
+	const code = normalizeGiftCode(req.body?.code);
+	const resourceId = parseInt(req.body?.resource_id);
+	if (!code) return res.status(400).json({ error: 'Enter your gift code, e.g. JWF-XXXX-XXXX-XXXX.' });
+
+	try {
+		const resource = resourceId ? await new ResourceStore(pool).show(resourceId) : null;
+		if (!isEbook(resource)) return res.status(404).json({ error: 'That publication is not available.' });
+
+		// Claims run one at a time, so the switch and the total limit hold
+		// even when two people claim at the same moment, and a code can't be
+		// used twice
+		const client = await pool.connect();
+		let gift;
+		let refusal = null;
+		try {
+			await client.query('BEGIN');
+			await client.query("SELECT pg_advisory_xact_lock(hashtext('newsletter_gift_claim'))");
+			const offer = await getGiftOffer(client);
+			if (!offer.active) {
+				refusal = { status: 410, error: 'Sorry, the free ebook offer has ended.' };
+			} else {
+				const claim = await client.query(
+					`UPDATE newsletter_gifts
+					 SET redeemed_at = NOW(), resource_id = $2, emailed_at = NULL, email_error = NULL
+					 WHERE code = $1 AND redeemed_at IS NULL
+					 RETURNING id, resource_id, buyer_email`,
+					[code, resource.id]
+				);
+				gift = claim.rows[0];
+			}
+			await client.query('COMMIT');
+		} catch (txError) {
+			await client.query('ROLLBACK').catch(() => {});
+			throw txError;
+		} finally {
+			client.release();
+		}
+		if (refusal) return res.status(refusal.status).json({ error: refusal.error });
+		if (!gift) {
+			const { status, error } = await giftCodeError(pool, code);
+			return res.status(status).json({ error });
+		}
+
+		try {
+			await emailPurchase(pool, 'gift', gift, gift.buyer_email);
+		} catch (mailError) {
+			await pool.query(
+				'UPDATE newsletter_gifts SET redeemed_at = NULL, resource_id = NULL WHERE id = $1',
+				[gift.id]
+			);
+			return res.status(502).json({
+				error: "We couldn't email your book just now, so your code is still unused. Please try again in a few minutes.",
+			});
+		}
+		console.log(`Gift code redeemed for resource ${resource.id}`);
+		res.json({ success: true, email: maskEmail(gift.buyer_email), title: resource.title });
+	} catch (error) {
+		console.error('Gift redemption failed:', error);
+		res.status(500).json({ error: 'Something went wrong. Please try again.' });
+	}
+};
+
 const shop_purchases_route = (app) => {
+	const giftLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 15 });
+	app.get('/shop/gift/:code', giftLimit, checkGift);
+	app.post('/shop/redeem-gift', giftLimit, redeemGift);
+
 	app.get('/admin/shop-purchases', authenticationToken, requireAdmin, index);
 	app.post('/admin/shop-purchases/send', authenticationToken, requireAdmin, sendCopy);
 	app.post('/admin/shop-purchases/:provider/:id/send', authenticationToken, requireAdmin, resend);

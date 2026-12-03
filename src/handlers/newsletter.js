@@ -5,6 +5,18 @@ const { NewsStore } = require('../models/news');
 const { authenticationToken, requireAdmin } = require('../middleware/auth');
 const { sendMail, isConfigured } = require('../utilis/mailer');
 const { renderNewsletter, escapeHtml } = require('../utilis/newsletterTemplate');
+const {
+	generateGiftCode,
+	giftKey,
+	renderWelcomeEmail,
+	isDisposableEmail,
+	hashIp,
+	getGiftOffer,
+	GIFTS_PER_IP,
+	GIFT_IP_WINDOW_DAYS,
+} = require('../utilis/newsletterGift');
+const { rateLimit, clientIp } = require('../utilis/rateLimit');
+const { emailSchema } = require('./shopPurchases');
 
 /**
  * Newsletter Handlers - email a news article to every community member
@@ -72,8 +84,9 @@ const withWorkingThumbnail = async (article) => {
 	return { ...article, thumbnail_url: null };
 };
 
-// Subscribed members, plus shop buyers who opted in at checkout and
-// aren't members (a member's own settings decide for them)
+// Subscribed members, plus shop buyers who opted in at checkout and people
+// who signed up on the website, if they aren't members (a member's own
+// settings decide for them)
 const getRecipients = async (pool) => {
 	const res = await pool.query(
 		`SELECT id, email FROM users
@@ -85,6 +98,8 @@ const getRecipients = async (pool) => {
 		   UNION
 		   SELECT LOWER(buyer_email) FROM paypal_orders
 		   WHERE newsletter_opt_in AND payment_status = 'COMPLETED' AND buyer_email IS NOT NULL
+		   UNION
+		   SELECT email FROM newsletter_subscribers WHERE unsubscribed_at IS NULL
 		 ) b
 		 WHERE NOT EXISTS (SELECT 1 FROM users u WHERE LOWER(u.email) = b.email)
 		 ORDER BY id NULLS LAST, email`
@@ -325,6 +340,11 @@ const unsubscribe = async (req, res) => {
 					[buyerEmail]
 				);
 			}
+			await pool.query(
+				`UPDATE newsletter_subscribers SET unsubscribed_at = CURRENT_TIMESTAMP
+				 WHERE email = $1 AND unsubscribed_at IS NULL`,
+				[buyerEmail]
+			);
 		}
 		return res
 			.status(200)
@@ -343,7 +363,226 @@ const unsubscribe = async (req, res) => {
 	}
 };
 
+// SQL for giftKey() (utilis/newsletterGift.js): the address with +tags and
+// Gmail dots folded away, so variant spellings count as one inbox
+const giftKeySql = (col) => `(CASE WHEN split_part(LOWER(${col}), '@', 2) IN ('gmail.com', 'googlemail.com')
+	THEN replace(split_part(split_part(LOWER(${col}), '@', 1), '+', 1), '.', '') || '@gmail.com'
+	ELSE split_part(split_part(LOWER(${col}), '@', 1), '+', 1) || '@' || split_part(LOWER(${col}), '@', 2)
+END)`;
+
+// A platform account for this inbox, however the address is written, so a
+// member can't get a gift with a variant address
+const findMember = async (pool, email) => {
+	const res = await pool.query(
+		`SELECT id, email FROM users
+		 WHERE ${giftKeySql('email')} = $1
+		 ORDER BY (LOWER(email) = $2) DESC, id
+		 LIMIT 1`,
+		[giftKey(email), email]
+	);
+	return res.rows[0];
+};
+
+/**
+ * The welcome without a gift code (members, or when no gift applies). Sent
+ * once per inbox, whichever spelling is used, so repeat sign-ups can't be
+ * used to flood someone's inbox.
+ */
+const sendPlainWelcome = async (req, pool, email, recipient, isMember) => {
+	const first = await pool.query(
+		`UPDATE newsletter_subscribers SET welcomed_at = CURRENT_TIMESTAMP
+		 WHERE email = $1 AND welcomed_at IS NULL
+		   AND NOT EXISTS (
+		     SELECT 1 FROM newsletter_subscribers
+		     WHERE welcomed_at IS NOT NULL AND ${giftKeySql('email')} = $2)
+		 RETURNING id`,
+		[email, giftKey(email)]
+	);
+	if (!first.rows.length || !isConfigured()) return;
+	const { subject, html, text } = renderWelcomeEmail({
+		code: null,
+		isMember,
+		unsubscribeUrl: unsubscribeLink(req, recipient),
+	});
+	await sendMail({ to: recipient.email, subject, html, text }).catch((mailError) => {
+		console.error('Newsletter welcome failed:', mailError.message);
+	});
+};
+
+/**
+ * Pick the gift code to email for this sign-up, creating one if allowed.
+ * No gift when: the offer is off or used up, the address is a throwaway
+ * inbox, or this IP already had GIFTS_PER_IP codes in the last 30 days.
+ * Returns { id, code, buyer_email } or null.
+ */
+const giftForSignup = async (req, pool, email) => {
+	const offer = await getGiftOffer(pool);
+	if (!offer.active || isDisposableEmail(email)) return null;
+
+	const key = giftKey(email);
+	const existing = await pool.query('SELECT id FROM newsletter_gifts WHERE gift_key = $1', [key]);
+	if (!existing.rows.length) {
+		const ipHash = hashIp(clientIp(req));
+		const recent = await pool.query(
+			`SELECT COUNT(*)::int AS n FROM newsletter_gifts
+			 WHERE ip_hash = $1 AND created_at > NOW() - make_interval(days => $2)`,
+			[ipHash, GIFT_IP_WINDOW_DAYS]
+		);
+		if (recent.rows[0].n >= GIFTS_PER_IP) {
+			console.warn('Newsletter gift withheld: per-IP limit reached');
+			return null;
+		}
+		await pool.query(
+			`INSERT INTO newsletter_gifts (code, gift_key, buyer_email, ip_hash) VALUES ($1, $2, $3, $4)
+			 ON CONFLICT (gift_key) DO NOTHING`,
+			[generateGiftCode(), key, email, ipHash]
+		);
+	}
+
+	// Send the code unless it was claimed or just sent. Signing up again later
+	// resends the same code to the first address, so a lost email can be
+	// recovered without issuing a second gift.
+	const gift = await pool.query(
+		`UPDATE newsletter_gifts SET code_sent_at = CURRENT_TIMESTAMP
+		 WHERE gift_key = $1 AND redeemed_at IS NULL
+		   AND (code_sent_at IS NULL OR code_sent_at < NOW() - INTERVAL '10 minutes')
+		 RETURNING id, code, buyer_email`,
+		[key]
+	);
+	return gift.rows[0] || null;
+};
+
+/**
+ * Website sign-up (homepage and footer forms). Subscribes the address and,
+ * while the offer is on, emails a welcome with a single-use free-ebook code
+ * (one per inbox ever). Community members (platform accounts) are
+ * subscribed but get no gift. The reply is the same in every case, so the
+ * form can't be used to find out who is a member or already signed up.
+ * POST /newsletter/subscribe  { email, source?, website? (honeypot) }
+ */
+const subscribe = async (req, res) => {
+	const ok = () =>
+		res.status(200).json({ message: 'Thank you for subscribing. Check your inbox for your welcome email.' });
+
+	// Bots fill every field; people never see this one
+	if (req.body?.website) return ok();
+
+	const { value: email, error } = emailSchema.required().validate(req.body?.email);
+	if (error) return res.status(400).json({ error: 'Enter a valid email address' });
+	const source = String(req.body?.source || 'website').slice(0, 32);
+
+	const pool = req.app.locals.pool;
+	try {
+		// A member who signs up again wants the emails back
+		await pool.query(
+			`UPDATE users SET newsletter_unsubscribed_at = NULL WHERE LOWER(email) = $1`,
+			[email]
+		);
+		await pool.query(
+			`INSERT INTO newsletter_subscribers (email, source) VALUES ($1, $2)
+			 ON CONFLICT (email) DO UPDATE SET unsubscribed_at = NULL`,
+			[email, source]
+		);
+
+		// Community members don't get the free ebook
+		const member = await findMember(pool, email);
+		if (member) {
+			await sendPlainWelcome(req, pool, email, { id: member.id, email: member.email }, true);
+			return ok();
+		}
+
+		const gift = await giftForSignup(req, pool, email);
+		if (!gift) {
+			await sendPlainWelcome(req, pool, email, { id: null, email }, false);
+			return ok();
+		}
+
+		if (!isConfigured()) {
+			await pool.query('UPDATE newsletter_gifts SET code_sent_at = NULL WHERE id = $1', [gift.id]);
+			console.error('Newsletter subscribe: email is not configured, welcome not sent');
+			return ok();
+		}
+		const recipient = { id: null, email: gift.buyer_email };
+		const unsubscribeUrl = unsubscribeLink(req, recipient);
+		const { subject, html, text } = renderWelcomeEmail({ code: gift.code, unsubscribeUrl });
+		try {
+			await sendMail({
+				to: gift.buyer_email,
+				subject,
+				html,
+				text,
+				headers: {
+					'List-Unsubscribe': `<${unsubscribeUrl}>`,
+					'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+				},
+			});
+		} catch (mailError) {
+			// Let a later sign-up attempt send it again
+			await pool.query('UPDATE newsletter_gifts SET code_sent_at = NULL WHERE id = $1', [gift.id]);
+			console.error('Newsletter welcome email failed:', mailError.message);
+			return res.status(502).json({ error: "You're subscribed, but we couldn't send your welcome email. Please try again shortly." });
+		}
+		console.log(`Newsletter sign-up (${source}), welcome and gift code sent`);
+		return ok();
+	} catch (err) {
+		console.error('Newsletter subscribe error:', err);
+		return res.status(500).json({ error: 'Something went wrong. Please try again.' });
+	}
+};
+
+/**
+ * Whether the free-ebook offer is running, for the sign-up forms' wording
+ * GET /newsletter/offer
+ */
+const offerStatus = async (req, res) => {
+	try {
+		const offer = await getGiftOffer(req.app.locals.pool);
+		res.set('Cache-Control', 'no-store');
+		res.json({ active: offer.active });
+	} catch (error) {
+		console.error('Newsletter offer status error:', error);
+		res.json({ active: false });
+	}
+};
+
+/**
+ * Admin: the free-ebook switch, limit and counts
+ * GET /admin/newsletter/gift
+ * PUT /admin/newsletter/gift  { enabled?, limit? }
+ */
+const giftSettings = async (req, res) => {
+	const pool = req.app.locals.pool;
+	try {
+		if (req.method === 'PUT') {
+			const { enabled, limit } = req.body || {};
+			if (enabled !== undefined && typeof enabled !== 'boolean') {
+				return res.status(400).json({ error: 'enabled must be true or false' });
+			}
+			if (limit !== undefined && !(Number.isInteger(limit) && limit >= 0 && limit <= 100000)) {
+				return res.status(400).json({ error: 'The limit must be a whole number, 0 or more' });
+			}
+			const save = (key, value) =>
+				pool.query(
+					`INSERT INTO system_settings (setting_key, setting_value, updated_at)
+					 VALUES ($1, $2, CURRENT_TIMESTAMP)
+					 ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = CURRENT_TIMESTAMP`,
+					[key, String(value)]
+				);
+			if (enabled !== undefined) await save('newsletter_gift_enabled', enabled);
+			if (limit !== undefined) await save('newsletter_gift_limit', limit);
+		}
+		res.json(await getGiftOffer(pool));
+	} catch (error) {
+		console.error('Newsletter gift settings error:', error);
+		res.status(500).json({ error: 'Failed to load the free-ebook settings' });
+	}
+};
+
 const newsletter_route = (app) => {
+	app.post('/newsletter/subscribe', rateLimit({ windowMs: 15 * 60 * 1000, max: 5 }), subscribe);
+	app.get('/newsletter/offer', offerStatus);
+	app.get('/admin/newsletter/gift', authenticationToken, requireAdmin, giftSettings);
+	app.put('/admin/newsletter/gift', authenticationToken, requireAdmin, giftSettings);
 	app.get('/newsletter/unsubscribe', unsubscribe);
 	app.post('/newsletter/unsubscribe', unsubscribe);
 
