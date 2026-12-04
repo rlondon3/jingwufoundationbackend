@@ -820,6 +820,29 @@ const courses_route = (app) => {
 	};
 
 	/**
+	 * Move a lesson to another module (same course) at a 0-based position
+	 * PUT /lessons/:id/move  { moduleId, position }
+	 */
+	const moveLesson = async (req, res) => {
+		const lessonId = Number(req.params.id);
+		const moduleId = Number(req.body?.moduleId);
+		const position = Number(req.body?.position);
+		if (![lessonId, moduleId, position].every((n) => Number.isInteger(n) && n >= 0)) {
+			return res.status(400).json({ error: 'lesson id, moduleId and position are required' });
+		}
+		try {
+			const store = new CourseStore(req.app.locals.pool);
+			const moved = await store.moveLesson(lessonId, moduleId, position);
+			if (!moved) return res.status(404).json({ error: 'Lesson or module not found' });
+			return res.status(200).json({ message: 'Lesson moved', ...moved });
+		} catch (error) {
+			if (error.status === 400) return res.status(400).json({ error: error.message });
+			console.error('Move lesson error:', error);
+			return res.status(500).json({ error: 'Failed to move lesson' });
+		}
+	};
+
+	/**
 	 * Normalize lesson order in a module
 	 * POST /modules/:moduleId/lessons/normalize
 	 */
@@ -900,6 +923,7 @@ const courses_route = (app) => {
 		requireAdmin,
 		reorderLessons
 	);
+	app.put('/lessons/:id/move', authenticationToken, requireAdmin, moveLesson);
 	app.post(
 		'/modules/:moduleId/lessons/normalize',
 		authenticationToken,

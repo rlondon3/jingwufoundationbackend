@@ -394,6 +394,77 @@ class CourseStore {
 	}
 
 	/**
+	 * Move a lesson into another module of the same course at a 0-based
+	 * position (clamped). Both modules are renumbered 1..n in one transaction.
+	 * Progress, quiz answers etc. reference the lesson, so they move with it.
+	 * Returns { sourceModuleId, targetModuleId } or null if the lesson or
+	 * module is missing; throws { status: 400 } when the course differs.
+	 */
+	async moveLesson(lessonId, targetModuleId, position) {
+		const client = await this.pool.connect();
+		try {
+			await client.query('BEGIN');
+			const { rows: [lesson] } = await client.query(
+				`SELECT l.module_id, m.course_id FROM lessons l
+				 JOIN modules m ON m.id = l.module_id WHERE l.id = $1 FOR UPDATE OF l`,
+				[lessonId]
+			);
+			const { rows: [target] } = await client.query(
+				'SELECT id, course_id FROM modules WHERE id = $1 FOR UPDATE',
+				[targetModuleId]
+			);
+			if (!lesson || !target) {
+				await client.query('ROLLBACK');
+				return null;
+			}
+			if (target.course_id !== lesson.course_id) {
+				const err = new Error('A lesson can only move to a module in the same course');
+				err.status = 400;
+				throw err;
+			}
+			const sourceModuleId = lesson.module_id;
+			const ordered = async (moduleId) =>
+				(
+					await client.query(
+						'SELECT id FROM lessons WHERE module_id = $1 AND id <> $2 ORDER BY order_sequence, id',
+						[moduleId, lessonId]
+					)
+				).rows.map((r) => r.id);
+
+			const targetIds = await ordered(targetModuleId);
+			const at = Math.max(0, Math.min(Number.isInteger(position) ? position : targetIds.length, targetIds.length));
+			targetIds.splice(at, 0, lessonId);
+			const lists = [[targetModuleId, targetIds]];
+			if (sourceModuleId !== targetModuleId) lists.push([sourceModuleId, await ordered(sourceModuleId)]);
+
+			// (module_id, order_sequence) is unique: park everything on -id first
+			await client.query(
+				'UPDATE lessons SET order_sequence = -id WHERE module_id = ANY($1) OR id = $2',
+				[lists.map(([m]) => m), lessonId]
+			);
+			await client.query(
+				'UPDATE lessons SET module_id = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2',
+				[targetModuleId, lessonId]
+			);
+			for (const [moduleId, ids] of lists) {
+				await client.query(
+					`UPDATE lessons l SET order_sequence = o.n
+					 FROM unnest($1::int[]) WITH ORDINALITY AS o(id, n)
+					 WHERE l.id = o.id AND l.module_id = $2`,
+					[ids, moduleId]
+				);
+			}
+			await client.query('COMMIT');
+			return { sourceModuleId, targetModuleId };
+		} catch (error) {
+			await client.query('ROLLBACK');
+			throw error;
+		} finally {
+			client.release();
+		}
+	}
+
+	/**
 	 * Reorder modules in a course
 	 */
 	async reorderModules(courseId, moduleOrders) {
