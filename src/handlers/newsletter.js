@@ -578,10 +578,36 @@ const giftSettings = async (req, res) => {
 	}
 };
 
+/**
+ * Admin: website sign-ups that aren't community members (members are listed
+ * as students already), with their gift status. Codes are not exposed.
+ * GET /admin/newsletter/subscribers
+ */
+const listSubscribers = async (req, res) => {
+	try {
+		const result = await req.app.locals.pool.query(
+			`SELECT s.id, s.email, s.source, s.created_at, s.unsubscribed_at,
+			        g.code_sent_at AS gift_sent_at, g.redeemed_at AS gift_claimed_at,
+			        r.title AS gift_title
+			 FROM newsletter_subscribers s
+			 LEFT JOIN newsletter_gifts g ON g.gift_key = ${giftKeySql('s.email')}
+			 LEFT JOIN resources r ON r.id = g.resource_id
+			 WHERE NOT EXISTS (
+			   SELECT 1 FROM users u WHERE ${giftKeySql('u.email')} = ${giftKeySql('s.email')})
+			 ORDER BY s.created_at DESC`
+		);
+		res.json(result.rows);
+	} catch (error) {
+		console.error('Newsletter subscriber list error:', error);
+		res.status(500).json({ error: 'Failed to load newsletter subscribers' });
+	}
+};
+
 const newsletter_route = (app) => {
 	app.post('/newsletter/subscribe', rateLimit({ windowMs: 15 * 60 * 1000, max: 5 }), subscribe);
 	app.get('/newsletter/offer', offerStatus);
 	app.get('/admin/newsletter/gift', authenticationToken, requireAdmin, giftSettings);
+	app.get('/admin/newsletter/subscribers', authenticationToken, requireAdmin, listSubscribers);
 	app.put('/admin/newsletter/gift', authenticationToken, requireAdmin, giftSettings);
 	app.get('/newsletter/unsubscribe', unsubscribe);
 	app.post('/newsletter/unsubscribe', unsubscribe);
