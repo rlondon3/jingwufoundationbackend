@@ -6,7 +6,12 @@ const {
 	validateModule,
 	validateLesson,
 } = require('../models/course');
-const { authenticationToken, requireAdmin } = require('../middleware/auth');
+const {
+	authenticationToken,
+	requireAdmin,
+	optionalAuth,
+} = require('../middleware/auth');
+const { UserStore } = require('../models/user');
 
 /**
  * Course Handlers - All business logic for course operations
@@ -43,10 +48,30 @@ const courses_route = (app) => {
 	const show = async (req, res) => {
 		try {
 			const store = new CourseStore(req.app.locals.pool);
-			const course = await store.show(parseInt(req.params.id));
+			const courseId = parseInt(req.params.id);
+			const course = await store.show(courseId);
 
 			if (!course) {
 				return res.status(404).json({ error: 'Course not found' });
+			}
+
+			// Lesson videos and text are for admins and students who own the
+			// course; everyone else (the public course page, the catalog) gets
+			// the outline only.
+			const canViewContent =
+				req.user?.is_admin ||
+				(req.user?.id &&
+					(await new UserStore(req.app.locals.pool).isUserEnrolledAny(
+						req.user.id,
+						courseId
+					)));
+			if (!canViewContent) {
+				course.modules = course.modules.map((module) => ({
+					...module,
+					lessons: (module.lessons || []).map((lesson) =>
+						lesson ? { ...lesson, content_url: null, content_text: null } : lesson
+					),
+				}));
 			}
 
 			return res.status(200).json(course);
@@ -865,7 +890,7 @@ const courses_route = (app) => {
 	app.get('/courses', index);
 	app.get('/courses/categories', getCategories);
 	app.get('/courses/search', searchCourses);
-	app.get('/courses/:id', show);
+	app.get('/courses/:id', optionalAuth, show);
 
 	// New lesson query routes (public or protected as needed)
 	app.get(
