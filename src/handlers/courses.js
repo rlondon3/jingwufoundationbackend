@@ -12,6 +12,26 @@ const {
 	optionalAuth,
 } = require('../middleware/auth');
 const { UserStore } = require('../models/user');
+const {
+	LAUNCH_CODE_PATTERN,
+	getLaunchCode,
+	hasLaunchCode,
+	setLaunchCode,
+} = require('../utilis/courseLaunchCode');
+
+/**
+ * Take launch_code out of a course body (it lives in its own table).
+ * Returns { body, launchCode, error }; launchCode is undefined when absent.
+ */
+const splitLaunchCode = (input) => {
+	const { launch_code, ...body } = input || {};
+	if (launch_code === undefined) return { body };
+	const code = launch_code === null ? '' : String(launch_code).trim();
+	if (code && !LAUNCH_CODE_PATTERN.test(code)) {
+		return { body, error: 'Launch code can only use letters, numbers, - and _' };
+	}
+	return { body, launchCode: code };
+};
 
 /**
  * Course Handlers - All business logic for course operations
@@ -74,6 +94,14 @@ const courses_route = (app) => {
 				}));
 			}
 
+			// The launch code itself is only for admins; the public page just
+			// needs to know there is one
+			if (req.user?.is_admin) {
+				course.launch_code = await getLaunchCode(req.app.locals.pool, courseId);
+			} else {
+				course.has_launch_code = await hasLaunchCode(req.app.locals.pool, courseId);
+			}
+
 			return res.status(200).json(course);
 		} catch (error) {
 			console.error('Get course error:', error);
@@ -87,7 +115,9 @@ const courses_route = (app) => {
 	 */
 	const create = async (req, res) => {
 		try {
-			const { features, ...courseData } = req.body; // Extract features separately
+			const split = splitLaunchCode(req.body);
+			if (split.error) return res.status(400).json({ error: split.error });
+			const { features, ...courseData } = split.body; // Extract features separately
 
 			// Validate course data
 			const { error } = validateCourse(courseData);
@@ -102,9 +132,13 @@ const courses_route = (app) => {
 			if (features !== undefined && features.length > 0) {
 				await store.updateCourseFeatures(newCourse.id, features);
 			}
+			if (split.launchCode !== undefined) {
+				await setLaunchCode(req.app.locals.pool, newCourse.id, split.launchCode);
+			}
 
 			// Return created course with features
 			const fullCourse = await store.show(newCourse.id);
+			fullCourse.launch_code = await getLaunchCode(req.app.locals.pool, newCourse.id);
 			return res.status(201).json(fullCourse);
 		} catch (error) {
 			console.error('Create course error:', error);
@@ -643,7 +677,9 @@ const courses_route = (app) => {
 		async (req, res) => {
 			try {
 				const courseId = parseInt(req.params.id);
-				const { features, ...courseData } = req.body; // Extract features separately
+				const split = splitLaunchCode(req.body);
+				if (split.error) return res.status(400).json({ error: split.error });
+				const { features, ...courseData } = split.body; // Extract features separately
 
 				const { error } = validateCourse(courseData);
 				if (error) {
@@ -690,9 +726,13 @@ const courses_route = (app) => {
 				if (features !== undefined) {
 					await store.updateCourseFeatures(courseId, features);
 				}
+				if (split.launchCode !== undefined) {
+					await setLaunchCode(req.app.locals.pool, courseId, split.launchCode);
+				}
 
 				// Return updated course with features
 				const fullCourse = await store.show(courseId);
+				fullCourse.launch_code = await getLaunchCode(req.app.locals.pool, courseId);
 				res.json(fullCourse);
 			} catch (error) {
 				console.error('Update course error:', error);

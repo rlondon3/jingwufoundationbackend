@@ -104,29 +104,55 @@ const maskEmail = (email) => {
 
 const claimUrl = (code) => `${SITE_URL()}/publications?gift=${encodeURIComponent(code)}`;
 
+const courseUrl = (courseId) => `${SITE_URL()}/courses/${encodeURIComponent(courseId)}`;
+
 /**
  * Welcome email for a new subscriber. `code` is null when this inbox already
- * had its gift (e.g. signed up again after unsubscribing).
+ * had its gift (e.g. signed up again after unsubscribing). `launch`
+ * ({ courseId, title, code }) adds a course's launch code, for sign-ups from
+ * that course's page. With `alreadySubscribed`, it is just the launch code
+ * for someone already on the list.
  */
-const renderWelcomeEmail = ({ code, unsubscribeUrl, isMember = false }) => {
+const renderWelcomeEmail = ({
+	code,
+	unsubscribeUrl,
+	isMember = false,
+	launch = null,
+	alreadySubscribed = false,
+}) => {
 	const p = (html) =>
 		`<p style="margin:0 0 18px;font-family:${FONT};font-size:17px;line-height:1.65;color:${COLORS.text};">${html}</p>`;
+	const codeBox = (value) =>
+		`<div style="margin:0 0 22px;padding:16px;border:2px dashed ${COLORS.accent};border-radius:8px;text-align:center;font-family:'Courier New',monospace;font-size:24px;letter-spacing:.08em;color:${COLORS.heading};">${escapeHtml(value)}</div>`;
+	const button = (href, label) =>
+		`<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 22px;"><tr><td style="border-radius:6px;background:${COLORS.button};">
+        <a href="${escapeHtml(href)}" style="display:inline-block;padding:13px 26px;font-family:${SANS};font-size:15px;font-weight:600;color:#ffffff;text-decoration:none;">${label}</a>
+      </td></tr></table>`;
+
+	const launchBlock = launch
+		? `${p(`Your code for <strong>${escapeHtml(launch.title)}</strong>:`)}
+      ${codeBox(launch.code)}
+      ${p("Enter it at checkout when the course opens. We'll announce the release in this newsletter.")}
+      ${button(courseUrl(launch.courseId), 'See the course')}`
+		: '';
 
 	const giftBlock = code
 		? `${p('As a thank-you, choose any ebook from our publications, free. Your gift code:')}
-      <div style="margin:0 0 22px;padding:16px;border:2px dashed ${COLORS.accent};border-radius:8px;text-align:center;font-family:'Courier New',monospace;font-size:24px;letter-spacing:.08em;color:${COLORS.heading};">${escapeHtml(code)}</div>
-      <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 22px;"><tr><td style="border-radius:6px;background:${COLORS.button};">
-        <a href="${escapeHtml(claimUrl(code))}" style="display:inline-block;padding:13px 26px;font-family:${SANS};font-size:15px;font-weight:600;color:#ffffff;text-decoration:none;">Choose your free ebook</a>
-      </td></tr></table>
+      ${codeBox(code)}
+      ${button(claimUrl(code), 'Choose your free ebook')}
       ${p('Open any publication and choose <em>Claim free with gift code</em>. We\'ll email the book to this address as a PDF. The code works once.')}`
 		: '';
+
+	const intro =
+		"You'll receive our research, new publications and news from the Jing Wu Foundation (Jing Wu Pai, 京武派).";
+	const heading = alreadySubscribed && launch ? `Your code for ${launch.title}` : 'Thank you for subscribing';
 
 	const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Welcome to the Jing Wu Foundation newsletter</title>
+<title>${escapeHtml(heading)}</title>
 </head>
 <body style="margin:0;padding:0;background:${COLORS.page};">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:${COLORS.page};">
@@ -137,10 +163,11 @@ const renderWelcomeEmail = ({ code, unsubscribeUrl, isMember = false }) => {
       <div style="font-family:${FONT};font-size:20px;letter-spacing:.04em;color:#ffffff;">Jing Wu Foundation</div>
     </td></tr>
     <tr><td style="padding:36px 40px 18px;">
-      <h1 style="margin:0 0 18px;font-family:${FONT};font-size:26px;line-height:1.3;font-weight:normal;color:${COLORS.heading};">Thank you for subscribing</h1>
-      ${p("You'll receive our research, new publications and news from the Jing Wu Foundation (Jing Wu Pai, 京武派).")}
-      ${isMember ? p('As a member of our community you were already on the list, so nothing else changes for you.') : ''}
-      ${giftBlock}
+      <h1 style="margin:0 0 18px;font-family:${FONT};font-size:26px;line-height:1.3;font-weight:normal;color:${COLORS.heading};">${escapeHtml(heading)}</h1>
+      ${p(alreadySubscribed ? "You're already on our newsletter, so here is the code you asked for." : intro)}
+      ${!alreadySubscribed && isMember ? p('As a member of our community you were already on the list, so nothing else changes for you.') : ''}
+      ${launchBlock}
+      ${alreadySubscribed ? '' : giftBlock}
     </td></tr>
   </table>
   <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:600px;">
@@ -157,12 +184,25 @@ const renderWelcomeEmail = ({ code, unsubscribeUrl, isMember = false }) => {
 </html>`;
 
 	const text = [
-		'Thank you for subscribing',
+		heading,
 		'',
-		"You'll receive our research, new publications and news from the Jing Wu Foundation (Jing Wu Pai, 京武派).",
+		alreadySubscribed ? "You're already on our newsletter, so here is the code you asked for." : intro,
 		'',
-		...(isMember ? ['As a member of our community you were already on the list, so nothing else changes for you.', ''] : []),
-		...(code
+		...(!alreadySubscribed && isMember
+			? ['As a member of our community you were already on the list, so nothing else changes for you.', '']
+			: []),
+		...(launch
+			? [
+					`Your code for ${launch.title}:`,
+					'',
+					`    ${launch.code}`,
+					'',
+					"Enter it at checkout when the course opens. We'll announce the release in this newsletter.",
+					`See the course: ${courseUrl(launch.courseId)}`,
+					'',
+			  ]
+			: []),
+		...(code && !alreadySubscribed
 			? [
 					'As a thank-you, choose any ebook from our publications, free. Your gift code:',
 					'',
@@ -179,7 +219,15 @@ const renderWelcomeEmail = ({ code, unsubscribeUrl, isMember = false }) => {
 	].join('\n');
 
 	return {
-		subject: code ? 'Welcome, and your free ebook' : 'Welcome to the Jing Wu Foundation newsletter',
+		subject: alreadySubscribed && launch
+			? `Your code for ${launch.title}`
+			: launch && code
+			? `Welcome: your code for ${launch.title}, and a free ebook`
+			: launch
+			? `Welcome, and your code for ${launch.title}`
+			: code
+			? 'Welcome, and your free ebook'
+			: 'Welcome to the Jing Wu Foundation newsletter',
 		html,
 		text,
 	};

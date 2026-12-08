@@ -16,6 +16,7 @@ const {
 	GIFT_IP_WINDOW_DAYS,
 } = require('../utilis/newsletterGift');
 const { rateLimit, clientIp } = require('../utilis/rateLimit');
+const { claimLaunchCode, releaseLaunchCode } = require('../utilis/courseLaunchCode');
 const { emailSchema } = require('./shopPurchases');
 
 /**
@@ -386,9 +387,10 @@ const findMember = async (pool, email) => {
 /**
  * The welcome without a gift code (members, or when no gift applies). Sent
  * once per inbox, whichever spelling is used, so repeat sign-ups can't be
- * used to flood someone's inbox.
+ * used to flood someone's inbox. A course `launch` code rides along; if the
+ * welcome already went out before, the code is sent on its own instead.
  */
-const sendPlainWelcome = async (req, pool, email, recipient, isMember) => {
+const sendPlainWelcome = async (req, pool, email, recipient, isMember, launch = null) => {
 	const first = await pool.query(
 		`UPDATE newsletter_subscribers SET welcomed_at = CURRENT_TIMESTAMP
 		 WHERE email = $1 AND welcomed_at IS NULL
@@ -398,14 +400,21 @@ const sendPlainWelcome = async (req, pool, email, recipient, isMember) => {
 		 RETURNING id`,
 		[email, giftKey(email)]
 	);
-	if (!first.rows.length || !isConfigured()) return;
+	const welcome = first.rows.length > 0;
+	if ((!welcome && !launch) || !isConfigured()) {
+		if (launch) await releaseLaunchCode(pool, launch.courseId, giftKey(email));
+		return;
+	}
 	const { subject, html, text } = renderWelcomeEmail({
 		code: null,
 		isMember,
+		launch,
+		alreadySubscribed: !welcome,
 		unsubscribeUrl: unsubscribeLink(req, recipient),
 	});
-	await sendMail({ to: recipient.email, subject, html, text }).catch((mailError) => {
+	await sendMail({ to: recipient.email, subject, html, text }).catch(async (mailError) => {
 		console.error('Newsletter welcome failed:', mailError.message);
+		if (launch) await releaseLaunchCode(pool, launch.courseId, giftKey(email));
 	});
 };
 
@@ -484,27 +493,31 @@ const subscribe = async (req, res) => {
 			[email, source]
 		);
 
+		// Signed up from a course page: that course's launch code, if it has one
+		const launch = await claimLaunchCode(pool, source, giftKey(email));
+
 		// Community members don't get the free ebook
 		const member = await findMember(pool, email);
 		if (member) {
-			await sendPlainWelcome(req, pool, email, { id: member.id, email: member.email }, true);
+			await sendPlainWelcome(req, pool, email, { id: member.id, email: member.email }, true, launch);
 			return ok();
 		}
 
 		const gift = await giftForSignup(req, pool, email);
 		if (!gift) {
-			await sendPlainWelcome(req, pool, email, { id: null, email }, false);
+			await sendPlainWelcome(req, pool, email, { id: null, email }, false, launch);
 			return ok();
 		}
 
 		if (!isConfigured()) {
+			if (launch) await releaseLaunchCode(pool, launch.courseId, giftKey(email));
 			await pool.query('UPDATE newsletter_gifts SET code_sent_at = NULL WHERE id = $1', [gift.id]);
 			console.error('Newsletter subscribe: email is not configured, welcome not sent');
 			return ok();
 		}
 		const recipient = { id: null, email: gift.buyer_email };
 		const unsubscribeUrl = unsubscribeLink(req, recipient);
-		const { subject, html, text } = renderWelcomeEmail({ code: gift.code, unsubscribeUrl });
+		const { subject, html, text } = renderWelcomeEmail({ code: gift.code, launch, unsubscribeUrl });
 		try {
 			await sendMail({
 				to: gift.buyer_email,
@@ -519,10 +532,16 @@ const subscribe = async (req, res) => {
 		} catch (mailError) {
 			// Let a later sign-up attempt send it again
 			await pool.query('UPDATE newsletter_gifts SET code_sent_at = NULL WHERE id = $1', [gift.id]);
+			if (launch) await releaseLaunchCode(pool, launch.courseId, giftKey(email));
 			console.error('Newsletter welcome email failed:', mailError.message);
 			return res.status(502).json({ error: "You're subscribed, but we couldn't send your welcome email. Please try again shortly." });
 		}
-		console.log(`Newsletter sign-up (${source}), welcome and gift code sent`);
+		// The gift email is their welcome; don't send a second, plain one later
+		await pool.query(
+			'UPDATE newsletter_subscribers SET welcomed_at = CURRENT_TIMESTAMP WHERE email = $1 AND welcomed_at IS NULL',
+			[email]
+		);
+		console.log(`Newsletter sign-up (${source}), welcome and gift code sent${launch ? ' with launch code' : ''}`);
 		return ok();
 	} catch (err) {
 		console.error('Newsletter subscribe error:', err);
