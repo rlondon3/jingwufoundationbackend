@@ -22,6 +22,13 @@ const {
 const OptimizedNeigongAgent = require('../utilis/optimizedAgent');
 
 const { PAYPAL_BASE_URL, getPayPalAccessToken } = require('../utilis/paypalApi');
+const {
+	coursePrice,
+	resourcePrice,
+	findCoupon,
+	applyCoupon,
+} = require('../utilis/checkoutPricing');
+const stripe = require('stripe')(process.env.STRIPE_SECRET_KEY);
 
 /**
  * Handle AI Sifu response for written guidance (async background processing)
@@ -603,9 +610,6 @@ const createCheckout = async (req, res) => {
 			return res.status(400).json({ error: 'User ID not found in token' });
 		}
 
-		// Frontend handles all coupon logic, just use the provided price
-		let finalPrice = course_price || resource_price || ai_sifu_price || qa_consultation_price;
-
 		// Validate required parameters
 		if (
 			!course_price &&
@@ -616,17 +620,34 @@ const createCheckout = async (req, res) => {
 			return res.status(400).json({ error: 'Price is required' });
 		}
 
-		// Only published courses can be bought (drafts and Coming soon can't)
-		if (course_id) {
-			const listed = await req.app.locals.pool.query(
-				'SELECT is_published FROM courses WHERE id = $1',
-				[course_id]
-			);
-			if (!listed.rows[0]?.is_published) {
+		// Charge the database price, never the one the page sent, less a
+		// coupon verified with Stripe (where the codes live). Only published
+		// courses (not drafts or Coming soon) and published, paid resources
+		// can be bought.
+		const pool = req.app.locals.pool;
+		const course = course_price ? await coursePrice(pool, course_id) : null;
+		if (course_price && !course) {
+			return res
+				.status(400)
+				.json({ error: 'This course is not available for purchase yet' });
+		}
+		let coursePriceDue;
+		if (course) {
+			const coupon = coupon_code ? await findCoupon(stripe, coupon_code) : null;
+			if (coupon_code && !coupon) {
+				return res.status(400).json({ error: 'Invalid or expired coupon code' });
+			}
+			coursePriceDue = applyCoupon(course.price, coupon);
+			if (!(coursePriceDue > 0)) {
 				return res
 					.status(400)
-					.json({ error: 'This course is not available for purchase yet' });
+					.json({ error: 'This coupon makes the course free; please contact us to enroll' });
 			}
+		}
+		const resource =
+			!course_price && resource_price ? await resourcePrice(pool, resource_id) : null;
+		if (!course_price && resource_price && !resource) {
+			return res.status(400).json({ error: 'This resource is not available for purchase' });
 		}
 
 		// Initialize stores
@@ -650,7 +671,7 @@ const createCheckout = async (req, res) => {
 			}
 			itemName = courseName;
 			itemDescription = `Access to ${courseName} course content`;
-			itemPrice = finalPrice;
+			itemPrice = coursePriceDue.toFixed(2);
 		} else if (resource_price) {
 			let resourceName = `Resource ${resource_id}`;
 			let resourceType = 'resource';
@@ -670,7 +691,7 @@ const createCheckout = async (req, res) => {
 			itemDescription = `Access to ${resourceName} ${
 				resourceType === 'manual' ? 'manual' : resourceType
 			} content`;
-			itemPrice = resource_price;
+			itemPrice = resource.price.toFixed(2);
 		} else if (ai_sifu_subscription && ai_sifu_price) {
 			itemName = 'AI Sifu Monthly Subscription';
 			itemDescription =

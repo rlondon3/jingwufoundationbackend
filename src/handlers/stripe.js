@@ -23,6 +23,7 @@ const {
 const OptimizedNeigongAgent = require('../utilis/optimizedAgent');
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
+const { coursePrice, resourcePrice } = require('../utilis/checkoutPricing');
 
 /**
  * Handle AI Sifu response for written guidance (async background processing)
@@ -531,17 +532,20 @@ const createCheckout = async (req, res) => {
 			});
 		}
 
-		// Only published courses can be bought (drafts and Coming soon can't)
-		if (course_id) {
-			const listed = await req.app.locals.pool.query(
-				'SELECT is_published FROM courses WHERE id = $1',
-				[course_id]
-			);
-			if (!listed.rows[0]?.is_published) {
-				return res
-					.status(400)
-					.json({ error: 'This course is not available for purchase yet' });
-			}
+		// Charge the database price, never the one the page sent. Only
+		// published courses (not drafts or Coming soon) and published, paid
+		// resources can be bought.
+		const pool = req.app.locals.pool;
+		const course = course_price ? await coursePrice(pool, course_id) : null;
+		if (course_price && !course) {
+			return res
+				.status(400)
+				.json({ error: 'This course is not available for purchase yet' });
+		}
+		const resource =
+			!course_price && resource_price ? await resourcePrice(pool, resource_id) : null;
+		if (!course_price && resource_price && !resource) {
+			return res.status(400).json({ error: 'This resource is not available for purchase' });
 		}
 
 		// For AI Sifu subscriptions, we need ai_sifu_price
@@ -622,7 +626,7 @@ const createCheckout = async (req, res) => {
 								course_id: course_id.toString(),
 							},
 						},
-						unit_amount: Math.round(course_price * 100), // Convert to cents
+						unit_amount: Math.round(course.price * 100), // Convert to cents; coupons apply as Stripe discounts
 					},
 					quantity: 1,
 				},
@@ -659,7 +663,7 @@ const createCheckout = async (req, res) => {
 								resource_id: resource_id.toString(),
 							},
 						},
-						unit_amount: Math.round(resource_price * 100), // Convert to cents
+						unit_amount: Math.round(resource.price * 100), // Convert to cents
 					},
 					quantity: 1,
 				},
