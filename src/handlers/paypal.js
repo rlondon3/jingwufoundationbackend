@@ -616,6 +616,19 @@ const createCheckout = async (req, res) => {
 			return res.status(400).json({ error: 'Price is required' });
 		}
 
+		// Only published courses can be bought (drafts and Coming soon can't)
+		if (course_id) {
+			const listed = await req.app.locals.pool.query(
+				'SELECT is_published FROM courses WHERE id = $1',
+				[course_id]
+			);
+			if (!listed.rows[0]?.is_published) {
+				return res
+					.status(400)
+					.json({ error: 'This course is not available for purchase yet' });
+			}
+		}
+
 		// Initialize stores
 		const customerStore = new PayPalCustomerStore(req.app.locals.pool);
 

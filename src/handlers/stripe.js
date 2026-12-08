@@ -531,6 +531,19 @@ const createCheckout = async (req, res) => {
 			});
 		}
 
+		// Only published courses can be bought (drafts and Coming soon can't)
+		if (course_id) {
+			const listed = await req.app.locals.pool.query(
+				'SELECT is_published FROM courses WHERE id = $1',
+				[course_id]
+			);
+			if (!listed.rows[0]?.is_published) {
+				return res
+					.status(400)
+					.json({ error: 'This course is not available for purchase yet' });
+			}
+		}
+
 		// For AI Sifu subscriptions, we need ai_sifu_price
 		if (mode === 'subscription' && ai_sifu_subscription && !ai_sifu_price) {
 			return res.status(400).json({

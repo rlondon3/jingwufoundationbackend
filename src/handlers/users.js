@@ -454,6 +454,25 @@ const users_route = (app) => {
 		const { startDate } = req.body;
 
 		try {
+			// Self-enrollment is for free, published courses only. Paid courses
+			// enroll through payment confirmation; admins use the admin route
+			// (or this one) to enroll anyone.
+			if (!req.user?.is_admin) {
+				const offered = await req.app.locals.pool.query(
+					'SELECT is_published, regular_price FROM courses WHERE id = $1',
+					[parseInt(courseId)]
+				);
+				const course = offered.rows[0];
+				if (!course || !course.is_published) {
+					return res.status(404).json({ error: 'Course not found' });
+				}
+				if (Number(course.regular_price) > 0) {
+					return res
+						.status(402)
+						.json({ error: 'This course must be purchased to enroll' });
+				}
+			}
+
 			// Check if already enrolled
 			const isAlreadyEnrolled = await store.isUserEnrolled(
 				parseInt(userId),
