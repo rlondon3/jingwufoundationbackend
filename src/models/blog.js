@@ -192,8 +192,9 @@ class BlogStore {
 			// Create blog post
 			const postSql = `
 				INSERT INTO blog_posts 
-				(title, content, excerpt, author, banner_image, slug, meta_description, status, published_at) 
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) 
+				(title, content, excerpt, author, banner_image, slug, meta_description, status, published_at,
+				 banner_focus) 
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10, '50% 50%')) 
 				RETURNING *
 			`;
 
@@ -209,6 +210,7 @@ class BlogStore {
 				post.meta_description,
 				post.status || 'draft',
 				publishedAt,
+				post.banner_focus || null,
 			]);
 
 			const newPost = postRes.rows[0];
@@ -273,8 +275,9 @@ class BlogStore {
 					meta_description = $7,
 					status = $8,
 					published_at = $9,
+					banner_focus = COALESCE($10, banner_focus),
 					updated_at = CURRENT_TIMESTAMP
-				WHERE id = $10 
+				WHERE id = $11 
 				RETURNING *
 			`;
 
@@ -288,6 +291,7 @@ class BlogStore {
 				post.meta_description,
 				post.status,
 				publishedAt,
+				post.banner_focus || null,
 				id,
 			]);
 
@@ -451,6 +455,8 @@ function handleBlogErrors(post) {
 		excerpt: Joi.string().max(500).required(),
 		author: Joi.string().default('Jing Wu Foundation'),
 		banner_image: Joi.string().uri().allow(''),
+		// "X% Y%": the part of the banner kept in view when it is cropped
+		banner_focus: Joi.string().pattern(/^\d{1,3}% \d{1,3}%$/),
 		meta_description: Joi.string().max(160).allow(''),
 		status: Joi.string().valid('draft', 'published').default('draft'),
 		tags: Joi.array().items(Joi.string().max(50)).default([]),

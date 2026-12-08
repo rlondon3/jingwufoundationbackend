@@ -129,8 +129,10 @@ class ResourceStore {
 				const resourceSql = `
           INSERT INTO resources (title, type, content, video_url, audio_url, 
                                thumbnail, description, author, duration, 
-                               is_published, is_add_on, price, stripe_price_id, view_count)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING *
+                               is_published, is_add_on, price, stripe_price_id, view_count,
+                               thumbnail_focus)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
+                  COALESCE($15, '50% 50%')) RETURNING *
         `;
 
 				const resourceRes = await client.query(resourceSql, [
@@ -148,6 +150,7 @@ class ResourceStore {
 					resource.price || null,
 					resource.stripe_price_id || null,
 					0,
+					resource.thumbnail_focus || null,
 				]);
 
 				const resourceId = resourceRes.rows[0].id;
@@ -192,8 +195,8 @@ class ResourceStore {
             title = $1, type = $2, content = $3, video_url = $4, audio_url = $5,
             thumbnail = $6, description = $7, author = $8, duration = $9,
             is_published = $10, is_add_on = $11, price = $12, stripe_price_id = $13,
-            updated_at = CURRENT_TIMESTAMP
-          WHERE id = $14 RETURNING *
+            thumbnail_focus = COALESCE($14, thumbnail_focus), updated_at = CURRENT_TIMESTAMP
+          WHERE id = $15 RETURNING *
         `;
 
 				const res = await client.query(sql, [
@@ -210,6 +213,7 @@ class ResourceStore {
 					resource.is_add_on,
 					resource.price,
 					resource.stripe_price_id,
+					resource.thumbnail_focus || null,
 					id,
 				]);
 
@@ -613,6 +617,8 @@ function validateResource(resource) {
 		video_url: Joi.string().uri().allow('', null),
 		audio_url: Joi.string().uri().allow('', null),
 		thumbnail: Joi.string().uri().allow('', null),
+		// "X% Y%": the part of the thumbnail kept in view when it is cropped
+		thumbnail_focus: Joi.string().pattern(/^\d{1,3}% \d{1,3}%$/),
 		description: Joi.string().max(1000).allow('', null),
 		author: Joi.string().min(1).max(100).required(),
 		duration: Joi.string().max(20).allow('', null),
