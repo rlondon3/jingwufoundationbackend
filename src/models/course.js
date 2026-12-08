@@ -108,8 +108,10 @@ class CourseStore {
 			const sql = `
   INSERT INTO courses (title, category, description, thumbnail_url, instructor_name, 
                      skill_level, language, estimated_hours, regular_price, 
-                     prerequisites, learning_objectives, is_published, is_series, coming_soon)
-  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING *
+                     prerequisites, learning_objectives, is_published, is_series, coming_soon,
+                     thumbnail_focus)
+  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
+          COALESCE($15, '50% 50%')) RETURNING *
 `;
 
 			const res = await client.query(sql, [
@@ -127,6 +129,7 @@ class CourseStore {
 				course.is_published !== undefined ? course.is_published : true,
 				course.is_series || false, // ADD THIS
 				course.coming_soon === true,
+				course.thumbnail_focus || null,
 			]);
 
 			client.release();
@@ -146,8 +149,9 @@ class CourseStore {
     title=$1, category=$2, description=$3, thumbnail_url=$4, 
     instructor_name=$5, skill_level=$6, language=$7, estimated_hours=$8, 
     regular_price=$9, prerequisites=$10, learning_objectives=$11, 
-    is_published=$12, is_series=$13, coming_soon=$14, updated_at=CURRENT_TIMESTAMP
-  WHERE id=$15 RETURNING *
+    is_published=$12, is_series=$13, coming_soon=$14,
+    thumbnail_focus=COALESCE($15, thumbnail_focus), updated_at=CURRENT_TIMESTAMP
+  WHERE id=$16 RETURNING *
 `;
 
 			const client = await this.pool.connect();
@@ -166,6 +170,7 @@ class CourseStore {
 				course.is_published,
 				course.is_series,
 				course.coming_soon === true,
+				course.thumbnail_focus || null,
 				id,
 			]);
 
@@ -926,6 +931,8 @@ function validateCourse(course) {
 		is_published: Joi.boolean().default(true),
 		is_series: Joi.boolean().default(false),
 		coming_soon: Joi.boolean().default(false),
+		// "X% Y%": the part of the thumbnail kept in view when it is cropped
+		thumbnail_focus: Joi.string().pattern(/^\d{1,3}% \d{1,3}%$/),
 		features: Joi.array().items(Joi.number().integer().positive()).optional(),
 	});
 
