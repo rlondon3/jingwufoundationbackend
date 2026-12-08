@@ -27,6 +27,7 @@ const {
 	resourcePrice,
 	findCoupon,
 	applyCoupon,
+	consultationPrice,
 } = require('../utilis/checkoutPricing');
 const stripe = require('stripe')(process.env.STRIPE_SECRET_KEY);
 
@@ -418,18 +419,24 @@ const createQACheckout = async (req, res) => {
 			end_time,
 			notes,
 			user_id,
-			price,
-			session_name,
-			is_subscription,
 			course_id,
 		} = req.body;
 
-		if (!appointment_type || !full_name || !email || !price || !session_name) {
+		if (!appointment_type || !full_name || !email) {
 			return res.status(400).json({ error: 'Missing required parameters' });
 		}
 
-		// Route intensive mentorship to subscription API
-		if (appointment_type === 'intensive_mentorship' && is_subscription) {
+		// Name, price and billing come from our price list, never the page
+		const session_type = consultationPrice(appointment_type);
+		if (!session_type) {
+			return res.status(400).json({ error: 'Unknown session type' });
+		}
+		const { name: session_name } = session_type;
+		const price = session_type.price.toFixed(2);
+		const is_subscription = session_type.subscription === true;
+
+		// Route intensive mentorship to subscription API (billed by the fixed PayPal plan)
+		if (is_subscription) {
 			return await createSubscription(req, res);
 		}
 
@@ -595,8 +602,6 @@ const createCheckout = async (req, res) => {
 			ai_sifu_price,
 			qa_consultation,
 			qa_consultation_type,
-			qa_consultation_price,
-			qa_session_name,
 			qa_booking_data,
 		} = req.body;
 		const userId = req.user.id;
@@ -615,10 +620,20 @@ const createCheckout = async (req, res) => {
 			!course_price &&
 			!resource_price &&
 			!ai_sifu_price &&
-			!qa_consultation_price
+			!qa_consultation
 		) {
 			return res.status(400).json({ error: 'Price is required' });
 		}
+
+		// Q&A sessions are charged from our price list, never the page
+		const qaSession = qa_consultation
+			? consultationPrice(qa_consultation_type)
+			: null;
+		if (qa_consultation && !qaSession) {
+			return res.status(400).json({ error: 'Unknown session type' });
+		}
+		const qa_consultation_price = qaSession?.price.toFixed(2);
+		const qa_session_name = qaSession?.name;
 
 		// Charge the database price, never the one the page sent, less a
 		// coupon verified with Stripe (where the codes live). Only published
@@ -880,11 +895,20 @@ const createCheckout = async (req, res) => {
  */
 const createShopCheckout = async (req, res) => {
 	try {
-		const { resource_id, resource_price, buyer_email, newsletter_opt_in } = req.body;
+		const { resource_id, buyer_email, newsletter_opt_in } = req.body;
 
-		if (!resource_id || !resource_price) {
+		if (!resource_id) {
 			return res.status(400).json({ error: 'Missing required parameters' });
 		}
+
+		// Charge the database price, never the one the page sent
+		const resource = await resourcePrice(req.app.locals.pool, resource_id);
+		if (!resource) {
+			return res
+				.status(400)
+				.json({ error: 'This publication is not available for purchase' });
+		}
+		const resource_price = resource.price.toFixed(2);
 
 		// Where we email their copy (optional for older clients)
 		const { value: buyerEmail, error: emailError } = emailSchema

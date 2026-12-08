@@ -53,4 +53,34 @@ const applyCoupon = (price, coupon) => {
 	return Math.round(discounted * 100) / 100;
 };
 
-module.exports = { coursePrice, resourcePrice, findCoupon, applyCoupon };
+/**
+ * Q&A session prices. These are what is charged, whatever the page sends.
+ * Change a price here AND in the frontend's BookQAModal (which only displays
+ * it). Intensive Mentorship on PayPal bills through the fixed PayPal plan
+ * (PAYPAL_INTENSIVE_MENTORSHIP_PLAN_ID), not this number.
+ */
+const CONSULTATIONS = {
+	written_guidance: { name: 'Written Guidance', price: 15 },
+	video_review: { name: 'Video Practice Review', price: 29 },
+	live_consultation: { name: 'Live Consultation', price: 59 },
+	intensive_mentorship: {
+		name: 'Intensive Mentorship',
+		price: 100,
+		subscription: true,
+	},
+};
+
+/** The name, price and billing of a Q&A session type, or null if unknown. */
+const consultationPrice = (appointmentType) =>
+	Object.prototype.hasOwnProperty.call(CONSULTATIONS, appointmentType)
+		? CONSULTATIONS[appointmentType]
+		: null;
+
+module.exports = {
+	coursePrice,
+	resourcePrice,
+	findCoupon,
+	applyCoupon,
+	CONSULTATIONS,
+	consultationPrice,
+};

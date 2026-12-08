@@ -23,7 +23,11 @@ const {
 const OptimizedNeigongAgent = require('../utilis/optimizedAgent');
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
-const { coursePrice, resourcePrice } = require('../utilis/checkoutPricing');
+const {
+	coursePrice,
+	resourcePrice,
+	consultationPrice,
+} = require('../utilis/checkoutPricing');
 
 /**
  * Handle AI Sifu response for written guidance (async background processing)
@@ -233,15 +237,20 @@ const createQACheckout = async (req, res) => {
 			end_time,
 			notes,
 			user_id,
-			price,
-			session_name,
-			is_subscription,
 			course_id,
 		} = req.body;
 
-		if (!appointment_type || !full_name || !email || !price || !session_name) {
+		if (!appointment_type || !full_name || !email) {
 			return res.status(400).json({ error: 'Missing required parameters' });
 		}
+
+		// Name, price and billing come from our price list, never the page
+		const session_type = consultationPrice(appointment_type);
+		if (!session_type) {
+			return res.status(400).json({ error: 'Unknown session type' });
+		}
+		const { name: session_name, price } = session_type;
+		const is_subscription = session_type.subscription === true;
 
 		// Initialize stores
 		const customerStore = new StripeCustomerStore(req.app.locals.pool);
@@ -498,8 +507,6 @@ const createCheckout = async (req, res) => {
 			ai_sifu_price,
 			qa_consultation,
 			qa_consultation_type,
-			qa_consultation_price,
-			qa_session_name,
 			qa_booking_data,
 			coupon_code,
 		} = req.body;
@@ -524,7 +531,7 @@ const createCheckout = async (req, res) => {
 			(!course_id || !course_price) &&
 			(!resource_id || !resource_price) &&
 			!ai_sifu_subscription &&
-			(!qa_consultation || !qa_consultation_price)
+			!qa_consultation
 		) {
 			return res.status(400).json({
 				error:
@@ -555,13 +562,15 @@ const createCheckout = async (req, res) => {
 			});
 		}
 
-		// For Q&A consultations, we need qa_consultation_price and qa_session_name
-		if (qa_consultation && (!qa_consultation_price || !qa_session_name)) {
-			return res.status(400).json({
-				error:
-					'For Q&A consultations, qa_consultation_price and qa_session_name are required',
-			});
+		// Q&A sessions are charged from our price list, never the page
+		const qaSession = qa_consultation
+			? consultationPrice(qa_consultation_type)
+			: null;
+		if (qa_consultation && !qaSession) {
+			return res.status(400).json({ error: 'Unknown session type' });
 		}
+		const qa_consultation_price = qaSession?.price;
+		const qa_session_name = qaSession?.name;
 
 		// Initialize stores
 		const customerStore = new StripeCustomerStore(req.app.locals.pool);
@@ -859,7 +868,6 @@ const createShopCheckout = async (req, res) => {
 	try {
 		const {
 			resource_id,
-			resource_price,
 			success_url,
 			cancel_url,
 			mode = 'payment',
@@ -867,9 +875,18 @@ const createShopCheckout = async (req, res) => {
 			newsletter_opt_in,
 		} = req.body;
 
-		if (!resource_id || !resource_price || !success_url || !cancel_url) {
+		if (!resource_id || !success_url || !cancel_url) {
 			return res.status(400).json({ error: 'Missing required parameters' });
 		}
+
+		// Charge the database price, never the one the page sent
+		const resource = await resourcePrice(req.app.locals.pool, resource_id);
+		if (!resource) {
+			return res
+				.status(400)
+				.json({ error: 'This publication is not available for purchase' });
+		}
+		const resource_price = resource.price;
 
 		// Where we email their copy (optional for older clients)
 		const { value: buyerEmail, error: emailError } = emailSchema
