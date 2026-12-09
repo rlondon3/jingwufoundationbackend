@@ -88,7 +88,7 @@ const blog_route = (app) => {
 				title: req.body.title,
 				content: req.body.content,
 				excerpt: req.body.excerpt,
-				author: req.body.author || 'Jing Wu Foundation',
+				author: req.body.author || 'Raphael Smith',
 				banner_image: req.body.banner_image,
 				banner_focus: req.body.banner_focus,
 				meta_description: req.body.meta_description,
@@ -126,7 +126,7 @@ const blog_route = (app) => {
 				title: req.body.title,
 				content: req.body.content,
 				excerpt: req.body.excerpt,
-				author: req.body.author || 'Jing Wu Foundation',
+				author: req.body.author || 'Raphael Smith',
 				banner_image: req.body.banner_image,
 				banner_focus: req.body.banner_focus,
 				meta_description: req.body.meta_description,
@@ -331,6 +331,39 @@ const blog_route = (app) => {
 	};
 
 
+	/**
+	 * Publish or unpublish: PUT /admin/blog/post/:id/status { status }
+	 */
+	const setStatus = async (req, res) => {
+		const id = parseInt(req.params.id);
+		const { status } = req.body || {};
+		if (!Number.isInteger(id) || !['draft', 'published'].includes(status)) {
+			return res.status(400).json({ error: "status must be 'draft' or 'published'" });
+		}
+		try {
+			const post = await store.setStatus(id, status);
+			if (!post) return res.status(404).json({ error: 'Blog post not found' });
+			return res.status(200).json({ post });
+		} catch (error) {
+			console.error('Set blog post status error:', error);
+			return res.status(500).json({ error: 'Failed to change blog post status' });
+		}
+	};
+
+	/**
+	 * Where an old article address now lives: GET /blog/redirect/:slug
+	 */
+	const getRedirect = async (req, res) => {
+		try {
+			const slug = await store.findRedirect(req.params.slug);
+			if (!slug) return res.status(404).json({ error: 'No redirect' });
+			return res.status(200).json({ slug });
+		} catch (error) {
+			console.error('Blog redirect lookup error:', error);
+			return res.status(500).json({ error: 'Failed to look up redirect' });
+		}
+	};
+
 	// Import authentication middleware
 	const { authenticationToken, requireAdmin } = require('../middleware/auth');
 
@@ -339,6 +372,7 @@ const blog_route = (app) => {
 	app.get('/admin/blog/post/:id', authenticationToken, requireAdmin, show);
 	app.post('/admin/blog/post', authenticationToken, requireAdmin, create);
 	app.put('/admin/blog/post/:id', authenticationToken, requireAdmin, update);
+	app.put('/admin/blog/post/:id/status', authenticationToken, requireAdmin, setStatus);
 	app.delete(
 		'/admin/blog/post/:id',
 		authenticationToken,
@@ -355,6 +389,7 @@ const blog_route = (app) => {
 	// Public routes
 	app.get('/blog/posts', getPublishedPosts);
 	app.get('/blog/post/:slug', getBySlug);
+	app.get('/blog/redirect/:slug', getRedirect);
 	app.get('/api/meta/blog/:slug', getPostWithMetaTags); // old share links -> 301 to www
 	app.get('/blog/tags', getAllTags);
 	app.get('/blog/tag/:tagName', getPostsByTag);

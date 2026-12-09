@@ -1,6 +1,34 @@
 require('dotenv').config();
 const Joi = require('joi');
 
+const DEFAULT_AUTHOR = 'Raphael Smith';
+
+/**
+ * URL slug from a title: accents dropped (sōng -> song), apostrophes removed
+ * (beginner's -> beginners), everything else non-alphanumeric becomes '-'.
+ */
+const slugify = (title) =>
+	title
+		.normalize('NFKD')
+		.replace(/[\u0300-\u036f]/g, '')
+		.toLowerCase()
+		.replace(/['\u2018\u2019\u02bc`]/g, '')
+		.replace(/[^a-z0-9]+/g, '-')
+		.replace(/^-+|-+$/g, '');
+
+/**
+ * Keep a post's previous slug so its old address redirects. A slug the post
+ * is moving back to is no longer old.
+ */
+const recordOldSlug = async (client, oldSlug, newSlug, postId) => {
+	await client.query('DELETE FROM blog_slug_redirects WHERE old_slug = $1', [newSlug]);
+	await client.query(
+		`INSERT INTO blog_slug_redirects (old_slug, post_id) VALUES ($1, $2)
+		 ON CONFLICT (old_slug) DO UPDATE SET post_id = EXCLUDED.post_id`,
+		[oldSlug, postId]
+	);
+};
+
 class BlogStore {
 	constructor(pool) {
 		this.pool = pool;
@@ -137,13 +165,49 @@ class BlogStore {
 	}
 
 	/**
+	 * Publish or unpublish a post without touching its content. Unpublishing
+	 * keeps the post as a draft (nothing is deleted) and keeps its original
+	 * publication date for when it returns.
+	 */
+	async setStatus(id, status) {
+		try {
+			const sql = `
+				UPDATE blog_posts SET
+					status = $1,
+					published_at = CASE WHEN $1 = 'published' THEN COALESCE(published_at, CURRENT_TIMESTAMP) ELSE published_at END,
+					updated_at = CURRENT_TIMESTAMP
+				WHERE id = $2
+				RETURNING id, status, published_at, slug
+			`;
+			const res = await this.pool.query(sql, [status, id]);
+			return res.rows[0] || null;
+		} catch (error) {
+			throw new Error(`Can't change blog post status: ${error}`);
+		}
+	}
+
+	/**
+	 * The current slug of the published post that used to live at oldSlug
+	 */
+	async findRedirect(oldSlug) {
+		try {
+			const res = await this.pool.query(
+				`SELECT bp.slug FROM blog_slug_redirects r
+				 JOIN blog_posts bp ON bp.id = r.post_id
+				 WHERE r.old_slug = $1 AND bp.status = 'published'`,
+				[oldSlug]
+			);
+			return res.rows[0]?.slug || null;
+		} catch (error) {
+			throw new Error(`Can't look up slug redirect: ${error}`);
+		}
+	}
+
+	/**
 	 * Generate unique slug from title
 	 */
 	async generateSlug(title, excludeId = null) {
-		let baseSlug = title
-			.toLowerCase()
-			.replace(/[^a-z0-9]+/g, '-')
-			.replace(/^-+|-+$/g, '');
+		const baseSlug = slugify(title);
 
 		let slug = baseSlug;
 		let counter = 1;
@@ -161,13 +225,16 @@ class BlogStore {
 	 */
 	async slugExists(slug, excludeId = null) {
 		try {
-			let sql = 'SELECT COUNT(*) FROM blog_posts WHERE slug = $1';
+			// A slug is taken if a post uses it now, or another post used to
+			// (its old address must keep redirecting there)
+			let sql = `SELECT (SELECT COUNT(*) FROM blog_posts WHERE slug = $1${
+				excludeId ? ' AND id != $2' : ''
+			}) + (SELECT COUNT(*) FROM blog_slug_redirects WHERE old_slug = $1${
+				excludeId ? ' AND post_id != $2' : ''
+			}) AS count`;
 			const params = [slug];
 
-			if (excludeId) {
-				sql += ' AND id != $2';
-				params.push(excludeId);
-			}
+			if (excludeId) params.push(excludeId);
 
 			const client = await this.pool.connect();
 			const res = await client.query(sql, params);
@@ -204,7 +271,7 @@ class BlogStore {
 				post.title,
 				post.content,
 				post.excerpt,
-				post.author || 'Jing Wu Foundation',
+				post.author || DEFAULT_AUTHOR,
 				post.banner_image,
 				slug,
 				post.meta_description,
@@ -255,12 +322,15 @@ class BlogStore {
 				slug = await this.generateSlug(post.title, id);
 			}
 
-			// Update published_at if status changes to published
+			// First publication sets the date; unpublishing keeps it, so a post
+			// that is republished returns with its original date
 			let publishedAt = currentPost.published_at;
-			if (post.status === 'published' && currentPost.status !== 'published') {
+			if (post.status === 'published' && !publishedAt) {
 				publishedAt = new Date();
-			} else if (post.status === 'draft') {
-				publishedAt = null;
+			}
+
+			if (slug !== currentPost.slug) {
+				await recordOldSlug(client, currentPost.slug, slug, id);
 			}
 
 			// Update blog post
@@ -285,7 +355,7 @@ class BlogStore {
 				post.title,
 				post.content,
 				post.excerpt,
-				post.author || 'Jing Wu Foundation',
+				post.author || DEFAULT_AUTHOR,
 				post.banner_image,
 				slug,
 				post.meta_description,
@@ -453,7 +523,7 @@ function handleBlogErrors(post) {
 		title: Joi.string().min(1).max(200).required(),
 		content: Joi.string().max(31457280).required(),
 		excerpt: Joi.string().max(500).required(),
-		author: Joi.string().default('Jing Wu Foundation'),
+		author: Joi.string().default(DEFAULT_AUTHOR),
 		banner_image: Joi.string().uri().allow(''),
 		// "X% Y%": the part of the banner kept in view when it is cropped
 		banner_focus: Joi.string().pattern(/^\d{1,3}% \d{1,3}%$/),

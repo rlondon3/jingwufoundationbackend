@@ -153,8 +153,8 @@ class ClassesStore {
 				INSERT INTO classes (
 					class_name, description, instructor_name, location, class_type, 
 					skill_focus, class_duration, max_capacity, price, age_restrictions, 
-					requires_membership, waitlist_enabled, is_published, video_embed_url
-				) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+					requires_membership, waitlist_enabled, is_published, video_embed_url, billing_period
+				) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 				RETURNING *
 			`;
 
@@ -173,6 +173,7 @@ class ClassesStore {
 				classData.waitlist_enabled || true,
 				classData.is_published || false,
 				classData.video_embed_url || null,
+				classData.billing_period || 'month',
 			]);
 
 			const newClass = res.rows[0];
@@ -228,6 +229,7 @@ class ClassesStore {
 					class_type = $5, skill_focus = $6, class_duration = $7, max_capacity = $8, 
 					price = $9, age_restrictions = $10, requires_membership = $11, 
 					waitlist_enabled = $12, is_published = $13, video_embed_url = $14, 
+					billing_period = COALESCE($16, billing_period),
 					updated_at = CURRENT_TIMESTAMP
 				WHERE id = $15 RETURNING *
 			`;
@@ -248,6 +250,7 @@ class ClassesStore {
 				classData.is_published,
 				classData.video_embed_url || null,
 				id,
+				classData.billing_period || null,
 			]);
 
 			// Handle sessions update
@@ -1040,6 +1043,7 @@ function validateClass(classData) {
 		class_duration: Joi.number().integer().min(15).max(300).required(), // 15 minutes to 5 hours
 		max_capacity: Joi.number().integer().min(1).max(100).required(),
 		price: Joi.number().min(0).precision(2).required(),
+		billing_period: Joi.string().valid('month', 'session', 'once').default('month'),
 		age_restrictions: Joi.string().max(100).default('All ages'),
 		requires_membership: Joi.boolean().default(false),
 		waitlist_enabled: Joi.boolean().default(true),
