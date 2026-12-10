@@ -41,6 +41,26 @@ const parseYouTubeId = (input) => {
 };
 
 /**
+ * A video uploaded to our Cloudinary account: its https delivery address,
+ * as the upload widget returns it. Anything else is refused, so the media
+ * page only ever plays files from our own account.
+ */
+const parseCloudinaryVideoUrl = (input) => {
+	let url;
+	try {
+		url = new URL(String(input ?? '').trim());
+	} catch {
+		return null;
+	}
+	if (url.protocol !== 'https:' || url.hostname !== 'res.cloudinary.com') return null;
+	const [, cloud, resource, delivery] = url.pathname.split('/');
+	const ownCloud = process.env.CLOUDINARY_CLOUD_NAME;
+	if (ownCloud && cloud !== ownCloud) return null;
+	if (resource !== 'video' || delivery !== 'upload') return null;
+	return `${url.origin}${url.pathname}`;
+};
+
+/**
  * Title and channel from YouTube's public oEmbed endpoint (no API key).
  * Null if YouTube doesn't answer, or the video is private or removed.
  */
@@ -94,7 +114,7 @@ class MediaStore {
 			where += ` AND category = $1`;
 		}
 		const { rows } = await this.pool.query(
-			`SELECT id, youtube_id, title, description, category, published_at, updated_at
+			`SELECT id, source, youtube_id, video_url, title, description, category, published_at, updated_at
 			 FROM media_videos WHERE ${where}
 			 ORDER BY published_at DESC NULLS LAST, id DESC`,
 			params
@@ -110,17 +130,31 @@ class MediaStore {
 		return rows;
 	}
 
-	async create({ link, ...fields }) {
-		const youtubeId = parseYouTubeId(link);
-		if (!youtubeId) throw new MediaError('That does not look like a YouTube link or embed code.');
+	/**
+	 * A YouTube video from { link }, or an uploaded one from { video_url }
+	 * (a Cloudinary address from our account).
+	 */
+	async create({ link, video_url, ...fields }) {
+		let source;
+		let youtubeId = null;
+		let videoUrl = null;
+		if (video_url) {
+			videoUrl = parseCloudinaryVideoUrl(video_url);
+			if (!videoUrl) throw new MediaError('That is not a video uploaded to our Cloudinary account.');
+			source = 'cloudinary';
+		} else {
+			youtubeId = parseYouTubeId(link);
+			if (!youtubeId) throw new MediaError('That does not look like a YouTube link or embed code.');
+			source = 'youtube';
+		}
 		const { value, error } = videoSchema.validate(fields);
 		if (error) throw new MediaError(error.details[0].message);
 		try {
 			const { rows } = await this.pool.query(
-				`INSERT INTO media_videos (youtube_id, title, description, category, status, published_at)
-				 VALUES ($1, $2, $3, $4, $5::varchar, CASE WHEN $5::varchar = 'published' THEN NOW() END)
+				`INSERT INTO media_videos (source, youtube_id, video_url, title, description, category, status, published_at)
+				 VALUES ($1, $2, $3, $4, $5, $6, $7::varchar, CASE WHEN $7::varchar = 'published' THEN NOW() END)
 				 RETURNING *`,
-				[youtubeId, value.title, value.description || null, value.category, value.status]
+				[source, youtubeId, videoUrl, value.title, value.description || null, value.category, value.status]
 			);
 			return rows[0];
 		} catch (err) {
@@ -161,4 +195,11 @@ class MediaStore {
 	}
 }
 
-module.exports = { MediaStore, MediaError, CATEGORIES, parseYouTubeId, fetchYouTubeInfo };
+module.exports = {
+	MediaStore,
+	MediaError,
+	CATEGORIES,
+	parseYouTubeId,
+	parseCloudinaryVideoUrl,
+	fetchYouTubeInfo,
+};

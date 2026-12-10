@@ -60,17 +60,21 @@ const media_route = (app) => {
 		return res.status(200).json({ youtube_id: youtubeId, title: info?.title ?? null, channel: info?.channel ?? null });
 	});
 
-	/** POST /admin/media/videos { link, title, description, category, status } */
+	/**
+	 * POST /admin/media/videos
+	 * { link | video_url, title, description, category, status }
+	 * link: a YouTube link or embed code; video_url: a video uploaded to Cloudinary
+	 */
 	app.post('/admin/media/videos', authenticationToken, requireAdmin, async (req, res) => {
 		try {
-			const { link, title, description, category, status } = req.body || {};
+			const { link, video_url, title, description, category, status } = req.body || {};
 			let name = title;
-			if (!name || !String(name).trim()) {
+			if (!video_url && (!name || !String(name).trim())) {
 				// No title typed: use the one on YouTube
 				const id = parseYouTubeId(link);
 				name = id ? (await fetchYouTubeInfo(id))?.title : null;
 			}
-			const video = await store.create({ link, title: name, description, category, status });
+			const video = await store.create({ link, video_url, title: name, description, category, status });
 			return res.status(201).json(video);
 		} catch (err) {
 			return fail(res, err, 'add video');
