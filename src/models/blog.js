@@ -173,8 +173,8 @@ class BlogStore {
 		try {
 			const sql = `
 				UPDATE blog_posts SET
-					status = $1,
-					published_at = CASE WHEN $1 = 'published' THEN COALESCE(published_at, CURRENT_TIMESTAMP) ELSE published_at END,
+					status = $1::varchar,
+					published_at = CASE WHEN $1::varchar = 'published' THEN COALESCE(published_at, CURRENT_TIMESTAMP) ELSE published_at END,
 					updated_at = CURRENT_TIMESTAMP
 				WHERE id = $2
 				RETURNING id, status, published_at, slug
