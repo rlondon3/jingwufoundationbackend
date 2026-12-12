@@ -31,7 +31,7 @@ const STATUSES = ['draft', 'published'];
  * YouTube's still address contains the video id.
  */
 const thumbnailFor = (v, locked = false) => {
-	if (v.source === 'cloudinary') return stillUrl(v.private_id);
+	if (v.source === 'cloudinary') return stillUrl(v.private_id, 640, v.thumb_offset);
 	if (locked) return `/playlist-videos/${v.id}/still`; // a path on this API; the dashboard adds the API address
 	return `https://i.ytimg.com/vi/${v.youtube_id}/hqdefault.jpg`;
 };
@@ -46,7 +46,22 @@ const playlistSchema = Joi.object({
 const videoSchema = Joi.object({
 	title: Joi.string().trim().min(1).max(255),
 	description: Joi.string().allow('', null).max(5000),
+	/* Seconds into the video the thumbnail is taken from */
+	thumb_offset: Joi.number().min(0).max(36000),
 });
+
+/** Frames the admin can pick a thumbnail from: the first seconds (title card), then through the video */
+const stillChoices = (v) => {
+	if (v.source !== 'cloudinary') return undefined;
+	const len = Number(v.duration) || null;
+	const times = [0, 1, 2, 3, 5];
+	if (len) for (const f of [0.1, 0.25, 0.5, 0.75, 0.9]) times.push(Math.round(len * f));
+	const unique = [...new Set(times.map(Number))].filter((t) => !len || t < len).sort((a, b) => a - b);
+	return unique.map((at) => ({ at, url: stillUrl(v.private_id, 320, at) }));
+};
+
+/** A video as the admin page gets it */
+const adminVideo = (v) => ({ ...v, thumbnail_url: thumbnailFor(v), still_choices: stillChoices(v) });
 
 const check = (schema, data, requireKeys = []) => {
 	const { error, value } = schema.validate(data, { stripUnknown: true });
@@ -73,11 +88,18 @@ const videoSource = async ({ link, video_url, uploaded }) => {
 			console.error('Playlist private copy failed:', err.message);
 			throw new PlaylistError(`Could not store a private copy of that video: ${err.message}`, 502);
 		}
-		return { source: 'cloudinary', youtube_id: null, video_url: url, private_id: copy.privateId, private_format: copy.format };
+		return {
+			source: 'cloudinary',
+			youtube_id: null,
+			video_url: url,
+			private_id: copy.privateId,
+			private_format: copy.format,
+			duration: copy.duration,
+		};
 	}
 	const id = parseYouTubeId(link);
 	if (!id) throw new PlaylistError('Paste a YouTube link or upload a video.');
-	return { source: 'youtube', youtube_id: id, video_url: null, private_id: null, private_format: null };
+	return { source: 'youtube', youtube_id: id, video_url: null, private_id: null, private_format: null, duration: null };
 };
 
 /** Delete private copies, logging (not failing) if Cloudinary refuses */
@@ -110,7 +132,7 @@ class PlaylistStore {
 		).rows;
 		return playlists.map((p) => ({
 			...p,
-			videos: videos.filter((v) => v.playlist_id === p.id).map((v) => ({ ...v, thumbnail_url: thumbnailFor(v) })),
+			videos: videos.filter((v) => v.playlist_id === p.id).map(adminVideo),
 		}));
 	}
 
@@ -154,31 +176,40 @@ class PlaylistStore {
 		if (!exists.rowCount) throw new PlaylistError('Playlist not found', 404);
 		const src = await videoSource(data);
 		const res = await this.pool.query(
-			`INSERT INTO playlist_videos (playlist_id, title, description, source, youtube_id, video_url, private_id, private_format, position)
-			 SELECT $1, $2, $3, $4, $5, $6, $7, $8, COALESCE(MAX(position) + 1, 0)
+			`INSERT INTO playlist_videos (playlist_id, title, description, source, youtube_id, video_url, private_id, private_format, duration, position)
+			 SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE(MAX(position) + 1, 0)
 			 FROM playlist_videos WHERE playlist_id = $1
 			 RETURNING *`,
-			[playlistId, v.title, v.description || null, src.source, src.youtube_id, src.video_url, src.private_id, src.private_format]
+			[playlistId, v.title, v.description || null, src.source, src.youtube_id, src.video_url, src.private_id, src.private_format, src.duration]
 		).catch(async (err) => {
 			await destroyCopies([src.private_id]);
 			if (err.code === '23503') throw new PlaylistError('Playlist not found', 404);
 			throw err;
 		});
-		return { ...res.rows[0], thumbnail_url: thumbnailFor(res.rows[0]) };
+		return adminVideo(res.rows[0]);
 	}
 
 	async updateVideo(id, data) {
 		const v = check(videoSchema, data);
+		if (v.thumb_offset !== undefined) {
+			const cur = (await this.pool.query('SELECT source, duration FROM playlist_videos WHERE id = $1', [id])).rows[0];
+			if (!cur) throw new PlaylistError('Video not found', 404);
+			if (cur.source !== 'cloudinary') throw new PlaylistError("A YouTube video's thumbnail is set on YouTube.");
+			if (cur.duration != null && v.thumb_offset >= Number(cur.duration)) {
+				throw new PlaylistError(`The video is only ${Math.floor(Number(cur.duration))} seconds long.`);
+			}
+		}
 		const res = await this.pool.query(
 			`UPDATE playlist_videos SET
 			   title = COALESCE($2, title),
 			   description = CASE WHEN $3::boolean THEN $4 ELSE description END,
+			   thumb_offset = COALESCE($5, thumb_offset),
 			   updated_at = NOW()
 			 WHERE id = $1 RETURNING *`,
-			[id, v.title, v.description !== undefined, v.description || null]
+			[id, v.title, v.description !== undefined, v.description || null, v.thumb_offset]
 		);
 		if (!res.rows[0]) throw new PlaylistError('Video not found', 404);
-		return { ...res.rows[0], thumbnail_url: thumbnailFor(res.rows[0]) };
+		return adminVideo(res.rows[0]);
 	}
 
 	async deleteVideo(id) {
@@ -265,7 +296,7 @@ class PlaylistStore {
 
 		const videos = (
 			await this.pool.query(
-				`SELECT id, playlist_id, title, description, source, youtube_id, private_id, private_format, is_featured, created_at
+				`SELECT id, playlist_id, title, description, source, youtube_id, private_id, private_format, thumb_offset, is_featured, created_at
 				 FROM playlist_videos WHERE playlist_id = ANY($1) ORDER BY playlist_id, position, id`,
 				[playlists.map((p) => p.id)]
 			)
@@ -287,7 +318,7 @@ class PlaylistStore {
 						source: v.source,
 						youtube_id: locked ? null : v.youtube_id,
 						play_url: !locked && v.source === 'cloudinary' ? playUrl(v.private_id, v.private_format) : null,
-						poster_url: !locked && v.source === 'cloudinary' ? stillUrl(v.private_id, 1280) : null,
+						poster_url: !locked && v.source === 'cloudinary' ? stillUrl(v.private_id, 1280, v.thumb_offset) : null,
 						thumbnail_url: thumbnailFor(v, locked),
 						locked,
 						created_at: v.created_at,

@@ -95,7 +95,7 @@ const makePrivate = async (publicUrl, { move }) => {
 			console.error(`Could not delete the public upload ${publicId}:`, err.message)
 		);
 	}
-	return { privateId: result.public_id, format: result.format || format };
+	return { privateId: result.public_id, format: result.format || format, duration: result.duration ?? null };
 };
 
 const destroyPrivate = (privateId) =>
@@ -113,10 +113,11 @@ const playUrl = (privateId, format, hours = 6) => {
 	})}`;
 };
 
-/** A signed still from 10% into the video */
-const stillUrl = (privateId, width = 640) => {
+/** A signed still taken `seconds` into the video (2 s by default: the title card) */
+const stillUrl = (privateId, width = 640, seconds = 2) => {
 	const { cloud, secret } = env();
-	const t = `so_10p,w_${width},c_limit,q_auto`;
+	const at = Math.max(0, Math.round(Number(seconds ?? 2) * 10) / 10);
+	const t = `so_${at},w_${width},c_limit,q_auto`;
 	const path = `${t}/${privateId}.jpg`;
 	const sig = crypto
 		.createHash('sha1')
