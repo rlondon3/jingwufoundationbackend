@@ -85,6 +85,27 @@ const playlists_route = (app) => {
 		}
 	});
 
+	/**
+	 * GET /playlist-videos/:id/still — public: a YouTube video's still, sent
+	 * through here so a locked video's YouTube id never reaches the browser.
+	 */
+	app.get('/playlist-videos/:id/still', rateLimit({ windowMs: 60_000, max: 120 }), async (req, res) => {
+		const id = idParam(req, res);
+		if (id == null) return;
+		try {
+			const youtubeId = await store.youtubeStillId(id);
+			if (!youtubeId) return res.status(404).end();
+			const img = await fetch(`https://i.ytimg.com/vi/${youtubeId}/hqdefault.jpg`, { signal: AbortSignal.timeout(10000) });
+			if (!img.ok) return res.status(404).end();
+			res.set('Content-Type', 'image/jpeg');
+			res.set('Cache-Control', 'public, max-age=86400');
+			res.set('Cross-Origin-Resource-Policy', 'cross-origin'); // shown on the website, a different origin
+			return res.send(Buffer.from(await img.arrayBuffer()));
+		} catch (err) {
+			return fail(res, err, 'load still');
+		}
+	});
+
 	/** POST /playlists/:id/invite — this student's invite link for a playlist */
 	app.post('/playlists/:id/invite', authenticationToken, async (req, res) => {
 		const id = idParam(req, res);
@@ -228,7 +249,7 @@ const playlists_route = (app) => {
 		}
 	});
 
-	/** POST /admin/playlists/:id/videos { link | video_url, title, description } */
+	/** POST /admin/playlists/:id/videos { link | video_url, uploaded, title, description } */
 	app.post('/admin/playlists/:id/videos', authenticationToken, requireAdmin, async (req, res) => {
 		const id = idParam(req, res);
 		if (id == null) return;

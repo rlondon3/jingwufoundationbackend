@@ -18,7 +18,11 @@ CREATE TABLE IF NOT EXISTS playlist_videos (
     description TEXT,
     source VARCHAR(16) NOT NULL CHECK (source IN ('youtube', 'cloudinary')),
     youtube_id VARCHAR(11),
+    /* The Cloudinary address it came from (admin only) */
     video_url TEXT,
+    /* The private ("authenticated") Cloudinary copy students play, through expiring links */
+    private_id TEXT,
+    private_format VARCHAR(10),
     position INTEGER NOT NULL DEFAULT 0,
     /* The one video shown large at the top of the student dashboard */
     is_featured BOOLEAN NOT NULL DEFAULT FALSE,
@@ -26,7 +30,7 @@ CREATE TABLE IF NOT EXISTS playlist_videos (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CONSTRAINT playlist_videos_source_fields_check
         CHECK ((source = 'youtube' AND youtube_id IS NOT NULL)
-            OR (source = 'cloudinary' AND video_url IS NOT NULL))
+            OR (source = 'cloudinary' AND private_id IS NOT NULL AND private_format IS NOT NULL))
 );
 CREATE INDEX IF NOT EXISTS playlist_videos_order_idx ON playlist_videos (playlist_id, position, id);
 CREATE UNIQUE INDEX IF NOT EXISTS playlist_videos_one_featured ON playlist_videos ((TRUE)) WHERE is_featured;

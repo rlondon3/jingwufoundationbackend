@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const Joi = require('joi');
 const { parseYouTubeId, parseCloudinaryVideoUrl } = require('./media');
+const { makePrivate, destroyPrivate, playUrl, stillUrl } = require('../utilis/cloudinaryPrivate');
 
 /**
  * Playlists: video series on the student dashboard.
@@ -10,8 +11,9 @@ const { parseYouTubeId, parseCloudinaryVideoUrl } = require('./media');
  * who signs up through their link and confirms their email; then the
  * playlist unlocks for both of them.
  *
- * Locked videos are sent without their video address, so the dashboard
- * can't play them.
+ * Uploaded videos are played from a private Cloudinary copy: students get
+ * an expiring play link only for videos they may watch, and locked videos
+ * are sent with no way to play them (see utilis/cloudinaryPrivate).
  */
 
 class PlaylistError extends Error {
@@ -23,13 +25,16 @@ class PlaylistError extends Error {
 
 const STATUSES = ['draft', 'published'];
 
-/** A still for the thumbnail row: YouTube's, or a frame from the upload */
-const thumbnailFor = (v) =>
-	v.source === 'youtube'
-		? `https://i.ytimg.com/vi/${v.youtube_id}/hqdefault.jpg`
-		: v.video_url
-				.replace('/video/upload/', '/video/upload/so_10p,w_640,c_limit,q_auto/')
-				.replace(/\.[a-z0-9]+$/i, '.jpg');
+/**
+ * A still for the thumbnail row: a signed frame from the private copy, or
+ * YouTube's. A locked YouTube video's still comes through our server, since
+ * YouTube's still address contains the video id.
+ */
+const thumbnailFor = (v, locked = false) => {
+	if (v.source === 'cloudinary') return stillUrl(v.private_id);
+	if (locked) return `/playlist-videos/${v.id}/still`; // a path on this API; the dashboard adds the API address
+	return `https://i.ytimg.com/vi/${v.youtube_id}/hqdefault.jpg`;
+};
 
 const playlistSchema = Joi.object({
 	title: Joi.string().trim().min(1).max(200),
@@ -52,16 +57,34 @@ const check = (schema, data, requireKeys = []) => {
 	return value;
 };
 
-/** A video's source from a pasted YouTube link or a Cloudinary upload address */
-const videoSource = ({ link, video_url }) => {
+/**
+ * A video's source from a pasted YouTube link or a Cloudinary address.
+ * Cloudinary videos get their private copy here: `uploaded` (a file uploaded
+ * just for this playlist) is moved, anything else is copied.
+ */
+const videoSource = async ({ link, video_url, uploaded }) => {
 	if (video_url) {
 		const url = parseCloudinaryVideoUrl(video_url);
 		if (!url) throw new PlaylistError('That is not a video uploaded to our Cloudinary account.');
-		return { source: 'cloudinary', youtube_id: null, video_url: url };
+		let copy;
+		try {
+			copy = await makePrivate(url, { move: !!uploaded });
+		} catch (err) {
+			console.error('Playlist private copy failed:', err.message);
+			throw new PlaylistError(`Could not store a private copy of that video: ${err.message}`, 502);
+		}
+		return { source: 'cloudinary', youtube_id: null, video_url: url, private_id: copy.privateId, private_format: copy.format };
 	}
 	const id = parseYouTubeId(link);
 	if (!id) throw new PlaylistError('Paste a YouTube link or upload a video.');
-	return { source: 'youtube', youtube_id: id, video_url: null };
+	return { source: 'youtube', youtube_id: id, video_url: null, private_id: null, private_format: null };
+};
+
+/** Delete private copies, logging (not failing) if Cloudinary refuses */
+const destroyCopies = async (ids) => {
+	for (const id of ids.filter(Boolean)) {
+		await destroyPrivate(id).catch((err) => console.error(`Could not delete private video ${id}:`, err.message));
+	}
 };
 
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
@@ -118,21 +141,26 @@ class PlaylistStore {
 	}
 
 	async deletePlaylist(id) {
+		const copies = (await this.pool.query('SELECT private_id FROM playlist_videos WHERE playlist_id = $1', [id])).rows;
 		const res = await this.pool.query('DELETE FROM playlists WHERE id = $1', [id]);
 		if (!res.rowCount) throw new PlaylistError('Playlist not found', 404);
+		await destroyCopies(copies.map((r) => r.private_id));
 	}
 
 	/** Add a video at the end of a playlist */
 	async addVideo(playlistId, data) {
 		const v = check(videoSchema, data, ['title']);
-		const src = videoSource(data);
+		const exists = await this.pool.query('SELECT 1 FROM playlists WHERE id = $1', [playlistId]);
+		if (!exists.rowCount) throw new PlaylistError('Playlist not found', 404);
+		const src = await videoSource(data);
 		const res = await this.pool.query(
-			`INSERT INTO playlist_videos (playlist_id, title, description, source, youtube_id, video_url, position)
-			 SELECT $1, $2, $3, $4, $5, $6, COALESCE(MAX(position) + 1, 0)
+			`INSERT INTO playlist_videos (playlist_id, title, description, source, youtube_id, video_url, private_id, private_format, position)
+			 SELECT $1, $2, $3, $4, $5, $6, $7, $8, COALESCE(MAX(position) + 1, 0)
 			 FROM playlist_videos WHERE playlist_id = $1
 			 RETURNING *`,
-			[playlistId, v.title, v.description || null, src.source, src.youtube_id, src.video_url]
-		).catch((err) => {
+			[playlistId, v.title, v.description || null, src.source, src.youtube_id, src.video_url, src.private_id, src.private_format]
+		).catch(async (err) => {
+			await destroyCopies([src.private_id]);
 			if (err.code === '23503') throw new PlaylistError('Playlist not found', 404);
 			throw err;
 		});
@@ -154,8 +182,19 @@ class PlaylistStore {
 	}
 
 	async deleteVideo(id) {
-		const res = await this.pool.query('DELETE FROM playlist_videos WHERE id = $1', [id]);
+		const res = await this.pool.query('DELETE FROM playlist_videos WHERE id = $1 RETURNING private_id', [id]);
 		if (!res.rowCount) throw new PlaylistError('Video not found', 404);
+		await destroyCopies([res.rows[0].private_id]);
+	}
+
+	/** A locked YouTube video's still, for the proxy route (its id stays on the server) */
+	async youtubeStillId(videoId) {
+		const res = await this.pool.query(
+			`SELECT v.youtube_id FROM playlist_videos v JOIN playlists p ON p.id = v.playlist_id
+			 WHERE v.id = $1 AND v.source = 'youtube' AND p.status = 'published'`,
+			[videoId]
+		);
+		return res.rows[0]?.youtube_id ?? null;
 	}
 
 	/** Put a playlist's videos in the given order (a list of video ids) */
@@ -226,7 +265,7 @@ class PlaylistStore {
 
 		const videos = (
 			await this.pool.query(
-				`SELECT id, playlist_id, title, description, source, youtube_id, video_url, is_featured, created_at
+				`SELECT id, playlist_id, title, description, source, youtube_id, private_id, private_format, is_featured, created_at
 				 FROM playlist_videos WHERE playlist_id = ANY($1) ORDER BY playlist_id, position, id`,
 				[playlists.map((p) => p.id)]
 			)
@@ -247,8 +286,9 @@ class PlaylistStore {
 						description: v.description,
 						source: v.source,
 						youtube_id: locked ? null : v.youtube_id,
-						video_url: locked ? null : v.video_url,
-						thumbnail_url: thumbnailFor(v),
+						play_url: !locked && v.source === 'cloudinary' ? playUrl(v.private_id, v.private_format) : null,
+						poster_url: !locked && v.source === 'cloudinary' ? stillUrl(v.private_id, 1280) : null,
+						thumbnail_url: thumbnailFor(v, locked),
 						locked,
 						created_at: v.created_at,
 					};
