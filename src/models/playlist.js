@@ -1,0 +1,394 @@
+const crypto = require('crypto');
+const Joi = require('joi');
+const { parseYouTubeId, parseCloudinaryVideoUrl } = require('./media');
+
+/**
+ * Playlists: video series on the student dashboard.
+ *
+ * The first `free_count` videos of a playlist (by position) play for every
+ * signed-in student. The rest are locked until the student invites a friend
+ * who signs up through their link and confirms their email; then the
+ * playlist unlocks for both of them.
+ *
+ * Locked videos are sent without their video address, so the dashboard
+ * can't play them.
+ */
+
+class PlaylistError extends Error {
+	constructor(message, status = 400) {
+		super(message);
+		this.status = status;
+	}
+}
+
+const STATUSES = ['draft', 'published'];
+
+/** A still for the thumbnail row: YouTube's, or a frame from the upload */
+const thumbnailFor = (v) =>
+	v.source === 'youtube'
+		? `https://i.ytimg.com/vi/${v.youtube_id}/hqdefault.jpg`
+		: v.video_url
+				.replace('/video/upload/', '/video/upload/so_10p,w_640,c_limit,q_auto/')
+				.replace(/\.[a-z0-9]+$/i, '.jpg');
+
+const playlistSchema = Joi.object({
+	title: Joi.string().trim().min(1).max(200),
+	description: Joi.string().allow('', null).max(5000),
+	free_count: Joi.number().integer().min(0).max(1000),
+	status: Joi.string().valid(...STATUSES),
+});
+
+const videoSchema = Joi.object({
+	title: Joi.string().trim().min(1).max(255),
+	description: Joi.string().allow('', null).max(5000),
+});
+
+const check = (schema, data, requireKeys = []) => {
+	const { error, value } = schema.validate(data, { stripUnknown: true });
+	if (error) throw new PlaylistError(error.details[0].message);
+	for (const k of requireKeys) {
+		if (value[k] === undefined || value[k] === '') throw new PlaylistError(`${k} is required`);
+	}
+	return value;
+};
+
+/** A video's source from a pasted YouTube link or a Cloudinary upload address */
+const videoSource = ({ link, video_url }) => {
+	if (video_url) {
+		const url = parseCloudinaryVideoUrl(video_url);
+		if (!url) throw new PlaylistError('That is not a video uploaded to our Cloudinary account.');
+		return { source: 'cloudinary', youtube_id: null, video_url: url };
+	}
+	const id = parseYouTubeId(link);
+	if (!id) throw new PlaylistError('Paste a YouTube link or upload a video.');
+	return { source: 'youtube', youtube_id: id, video_url: null };
+};
+
+const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
+
+class PlaylistStore {
+	constructor(pool) {
+		this.pool = pool;
+	}
+
+	/* ─── Admin ─── */
+
+	/** Every playlist with all its videos, for the admin page */
+	async listAll() {
+		const playlists = (
+			await this.pool.query(
+				`SELECT p.*,
+				        (SELECT COUNT(*)::int FROM playlist_unlocks u WHERE u.playlist_id = p.id) AS unlock_count
+				 FROM playlists p ORDER BY p.created_at DESC`
+			)
+		).rows;
+		const videos = (
+			await this.pool.query('SELECT * FROM playlist_videos ORDER BY playlist_id, position, id')
+		).rows;
+		return playlists.map((p) => ({
+			...p,
+			videos: videos.filter((v) => v.playlist_id === p.id).map((v) => ({ ...v, thumbnail_url: thumbnailFor(v) })),
+		}));
+	}
+
+	async createPlaylist(data) {
+		const p = check(playlistSchema, data, ['title']);
+		const res = await this.pool.query(
+			`INSERT INTO playlists (title, description, free_count, status)
+			 VALUES ($1, $2, COALESCE($3, 1), COALESCE($4, 'draft')) RETURNING *`,
+			[p.title, p.description || null, p.free_count, p.status]
+		);
+		return { ...res.rows[0], unlock_count: 0, videos: [] };
+	}
+
+	async updatePlaylist(id, data) {
+		const p = check(playlistSchema, data);
+		const res = await this.pool.query(
+			`UPDATE playlists SET
+			   title = COALESCE($2, title),
+			   description = CASE WHEN $3::boolean THEN $4 ELSE description END,
+			   free_count = COALESCE($5, free_count),
+			   status = COALESCE($6, status),
+			   updated_at = NOW()
+			 WHERE id = $1 RETURNING *`,
+			[id, p.title, p.description !== undefined, p.description || null, p.free_count, p.status]
+		);
+		if (!res.rows[0]) throw new PlaylistError('Playlist not found', 404);
+		return res.rows[0];
+	}
+
+	async deletePlaylist(id) {
+		const res = await this.pool.query('DELETE FROM playlists WHERE id = $1', [id]);
+		if (!res.rowCount) throw new PlaylistError('Playlist not found', 404);
+	}
+
+	/** Add a video at the end of a playlist */
+	async addVideo(playlistId, data) {
+		const v = check(videoSchema, data, ['title']);
+		const src = videoSource(data);
+		const res = await this.pool.query(
+			`INSERT INTO playlist_videos (playlist_id, title, description, source, youtube_id, video_url, position)
+			 SELECT $1, $2, $3, $4, $5, $6, COALESCE(MAX(position) + 1, 0)
+			 FROM playlist_videos WHERE playlist_id = $1
+			 RETURNING *`,
+			[playlistId, v.title, v.description || null, src.source, src.youtube_id, src.video_url]
+		).catch((err) => {
+			if (err.code === '23503') throw new PlaylistError('Playlist not found', 404);
+			throw err;
+		});
+		return { ...res.rows[0], thumbnail_url: thumbnailFor(res.rows[0]) };
+	}
+
+	async updateVideo(id, data) {
+		const v = check(videoSchema, data);
+		const res = await this.pool.query(
+			`UPDATE playlist_videos SET
+			   title = COALESCE($2, title),
+			   description = CASE WHEN $3::boolean THEN $4 ELSE description END,
+			   updated_at = NOW()
+			 WHERE id = $1 RETURNING *`,
+			[id, v.title, v.description !== undefined, v.description || null]
+		);
+		if (!res.rows[0]) throw new PlaylistError('Video not found', 404);
+		return { ...res.rows[0], thumbnail_url: thumbnailFor(res.rows[0]) };
+	}
+
+	async deleteVideo(id) {
+		const res = await this.pool.query('DELETE FROM playlist_videos WHERE id = $1', [id]);
+		if (!res.rowCount) throw new PlaylistError('Video not found', 404);
+	}
+
+	/** Put a playlist's videos in the given order (a list of video ids) */
+	async reorder(playlistId, ids) {
+		if (!Array.isArray(ids) || !ids.every(Number.isInteger)) {
+			throw new PlaylistError('order must be a list of video ids');
+		}
+		const client = await this.pool.connect();
+		try {
+			await client.query('BEGIN');
+			const current = (
+				await client.query('SELECT id FROM playlist_videos WHERE playlist_id = $1', [playlistId])
+			).rows.map((r) => r.id);
+			if (current.length !== ids.length || !ids.every((id) => current.includes(id))) {
+				throw new PlaylistError('The order must list every video in the playlist once');
+			}
+			for (const [i, id] of ids.entries()) {
+				await client.query('UPDATE playlist_videos SET position = $1 WHERE id = $2', [i, id]);
+			}
+			await client.query('COMMIT');
+		} catch (err) {
+			await client.query('ROLLBACK');
+			throw err;
+		} finally {
+			client.release();
+		}
+	}
+
+	/** Make one video the featured one (or none, with null) */
+	async setFeatured(videoId) {
+		const client = await this.pool.connect();
+		try {
+			await client.query('BEGIN');
+			await client.query('UPDATE playlist_videos SET is_featured = FALSE WHERE is_featured');
+			if (videoId != null) {
+				const res = await client.query('UPDATE playlist_videos SET is_featured = TRUE WHERE id = $1', [videoId]);
+				if (!res.rowCount) throw new PlaylistError('Video not found', 404);
+			}
+			await client.query('COMMIT');
+		} catch (err) {
+			await client.query('ROLLBACK');
+			throw err;
+		} finally {
+			client.release();
+		}
+	}
+
+	/* ─── Students ─── */
+
+	/**
+	 * Published playlists as this student sees them: each video says whether
+	 * it is locked, and locked ones carry no video address. Admins see
+	 * everything unlocked. Also returns the featured video's id.
+	 */
+	async forStudent(userId, isAdmin = false) {
+		const playlists = (
+			await this.pool.query(
+				`SELECT p.id, p.title, p.description, p.free_count, p.updated_at,
+				        (u.user_id IS NOT NULL) AS unlocked
+				 FROM playlists p
+				 LEFT JOIN playlist_unlocks u ON u.playlist_id = p.id AND u.user_id = $1
+				 WHERE p.status = 'published'
+				 ORDER BY p.created_at DESC`,
+				[userId]
+			)
+		).rows;
+		if (!playlists.length) return { playlists: [], featured_video_id: null };
+
+		const videos = (
+			await this.pool.query(
+				`SELECT id, playlist_id, title, description, source, youtube_id, video_url, is_featured, created_at
+				 FROM playlist_videos WHERE playlist_id = ANY($1) ORDER BY playlist_id, position, id`,
+				[playlists.map((p) => p.id)]
+			)
+		).rows;
+
+		let featured = null;
+		const result = playlists.map((p) => {
+			const unlocked = isAdmin || p.unlocked;
+			const list = videos
+				.filter((v) => v.playlist_id === p.id)
+				.map((v, i) => {
+					const locked = !unlocked && i >= p.free_count;
+					if (v.is_featured) featured = v.id;
+					return {
+						id: v.id,
+						playlist_id: v.playlist_id,
+						title: v.title,
+						description: v.description,
+						source: v.source,
+						youtube_id: locked ? null : v.youtube_id,
+						video_url: locked ? null : v.video_url,
+						thumbnail_url: thumbnailFor(v),
+						locked,
+						created_at: v.created_at,
+					};
+				});
+			return {
+				id: p.id,
+				title: p.title,
+				description: p.description,
+				free_count: p.free_count,
+				unlocked,
+				locked_count: list.filter((v) => v.locked).length,
+				videos: list,
+			};
+		});
+		return { playlists: result, featured_video_id: featured };
+	}
+
+	/** This student's invite code for a playlist, made the first time they ask */
+	async inviteFor(playlistId, userId) {
+		const p = await this.pool.query(`SELECT id FROM playlists WHERE id = $1 AND status = 'published'`, [playlistId]);
+		if (!p.rows[0]) throw new PlaylistError('Playlist not found', 404);
+		const existing = await this.pool.query(
+			'SELECT code FROM playlist_invites WHERE playlist_id = $1 AND inviter_id = $2',
+			[playlistId, userId]
+		);
+		if (existing.rows[0]) return existing.rows[0].code;
+		const code = crypto.randomBytes(9).toString('base64url');
+		const res = await this.pool.query(
+			`INSERT INTO playlist_invites (playlist_id, inviter_id, code) VALUES ($1, $2, $3)
+			 ON CONFLICT (playlist_id, inviter_id) DO UPDATE SET code = playlist_invites.code
+			 RETURNING code`,
+			[playlistId, userId, code]
+		);
+		return res.rows[0].code;
+	}
+
+	/** What the sign-up page shows for an invite link: the playlist and who sent it */
+	async inviteInfo(code) {
+		const res = await this.pool.query(
+			`SELECT p.title AS playlist_title, split_part(u.name, ' ', 1) AS inviter_first_name
+			 FROM playlist_invites i
+			 JOIN playlists p ON p.id = i.playlist_id AND p.status = 'published'
+			 JOIN users u ON u.id = i.inviter_id
+			 WHERE i.code = $1`,
+			[String(code || '')]
+		);
+		return res.rows[0] || null;
+	}
+
+	/**
+	 * A new account was created through an invite link: remember it, so the
+	 * playlist unlocks when they confirm their email. Returns true if the
+	 * code was valid.
+	 */
+	async recordSignup(code, inviteeId) {
+		const res = await this.pool.query(
+			`INSERT INTO playlist_invite_signups (invite_id, invitee_id)
+			 SELECT i.id, $2 FROM playlist_invites i WHERE i.code = $1 AND i.inviter_id <> $2
+			 ON CONFLICT (invitee_id) DO NOTHING
+			 RETURNING id`,
+			[String(code || ''), inviteeId]
+		);
+		return res.rowCount > 0;
+	}
+
+	/**
+	 * The invited friend confirmed their email: unlock the playlist for them
+	 * and for the friend who invited them. Returns the inviter and playlist,
+	 * or null if they weren't invited (or it was already accepted).
+	 */
+	async acceptInvite(inviteeId) {
+		const client = await this.pool.connect();
+		try {
+			await client.query('BEGIN');
+			const res = await client.query(
+				`UPDATE playlist_invite_signups s SET accepted_at = NOW()
+				 FROM playlist_invites i
+				 WHERE s.invite_id = i.id AND s.invitee_id = $1 AND s.accepted_at IS NULL
+				 RETURNING i.playlist_id, i.inviter_id`,
+				[inviteeId]
+			);
+			const row = res.rows[0];
+			if (row) {
+				await client.query(
+					`INSERT INTO playlist_unlocks (user_id, playlist_id) VALUES ($1, $3), ($2, $3)
+					 ON CONFLICT DO NOTHING`,
+					[row.inviter_id, inviteeId, row.playlist_id]
+				);
+			}
+			await client.query('COMMIT');
+			return row || null;
+		} catch (err) {
+			await client.query('ROLLBACK');
+			throw err;
+		} finally {
+			client.release();
+		}
+	}
+
+	/** Whether this student has invited a friend who hasn't confirmed yet, per playlist */
+	async pendingInvites(userId) {
+		const res = await this.pool.query(
+			`SELECT i.playlist_id, COUNT(*)::int AS pending
+			 FROM playlist_invites i JOIN playlist_invite_signups s ON s.invite_id = i.id
+			 WHERE i.inviter_id = $1 AND s.accepted_at IS NULL
+			 GROUP BY i.playlist_id`,
+			[userId]
+		);
+		return Object.fromEntries(res.rows.map((r) => [r.playlist_id, r.pending]));
+	}
+
+	/* ─── Email confirmation ─── */
+
+	/** A new one-time confirmation token (valid 7 days); returns the raw token */
+	async createEmailToken(userId) {
+		const token = crypto.randomBytes(32).toString('base64url');
+		await this.pool.query(
+			`INSERT INTO email_verification_tokens (user_id, token_hash, expires_at)
+			 VALUES ($1, $2, NOW() + INTERVAL '7 days')`,
+			[userId, sha256(token)]
+		);
+		return token;
+	}
+
+	/** Use a confirmation token: marks the email confirmed. Returns the user id or null */
+	async useEmailToken(token) {
+		const res = await this.pool.query(
+			`UPDATE email_verification_tokens SET used_at = NOW()
+			 WHERE token_hash = $1 AND used_at IS NULL AND expires_at > NOW()
+			 RETURNING user_id`,
+			[sha256(String(token || ''))]
+		);
+		const userId = res.rows[0]?.user_id;
+		if (!userId) return null;
+		await this.pool.query(
+			'UPDATE users SET email_verified_at = COALESCE(email_verified_at, NOW()) WHERE id = $1',
+			[userId]
+		);
+		return userId;
+	}
+}
+
+module.exports = { PlaylistStore, PlaylistError, thumbnailFor };

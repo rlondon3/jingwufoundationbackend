@@ -1,4 +1,5 @@
 require('dotenv').config();
+const { handleInviteSignup } = require('./playlists');
 const { UserStore, handleUserErrors } = require('../models/user');
 const { CourseStore } = require('../models/course');
 const { generateToken } = require('../middleware/auth');
@@ -121,6 +122,12 @@ const users_route = (app) => {
 			} catch (termsError) {
 				await store.delete(newUser.id);
 				throw termsError;
+			}
+
+			// Signed up through a friend's playlist invite: remember it and send
+			// the confirmation email (confirming unlocks the playlist for both)
+			if (req.body.invite_code) {
+				await handleInviteSignup(req.app.locals.pool, newUser, String(req.body.invite_code));
 			}
 
 			// Generate JWT token
