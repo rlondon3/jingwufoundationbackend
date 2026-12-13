@@ -189,26 +189,83 @@ class PlaylistStore {
 		return adminVideo(res.rows[0]);
 	}
 
+	/**
+	 * Change anything about a video: title, description, thumbnail moment,
+	 * the video itself (a new link, address or upload: `link` / `video_url`
+	 * + `uploaded`, as when adding) and its playlist (`playlist_id`; it goes
+	 * to the end of that playlist).
+	 */
 	async updateVideo(id, data) {
 		const v = check(videoSchema, data);
+		const cur = (await this.pool.query('SELECT * FROM playlist_videos WHERE id = $1', [id])).rows[0];
+		if (!cur) throw new PlaylistError('Video not found', 404);
+
+		const moveTo = data.playlist_id == null ? null : Number(data.playlist_id);
+		if (moveTo != null) {
+			if (!Number.isInteger(moveTo)) throw new PlaylistError('playlist_id must be a playlist id');
+			const exists = await this.pool.query('SELECT 1 FROM playlists WHERE id = $1', [moveTo]);
+			if (!exists.rowCount) throw new PlaylistError('Playlist not found', 404);
+		}
+
+		const replacing = !!(data.link || data.video_url);
+		const src = replacing ? await videoSource(data) : null;
+		const source = src ? src.source : cur.source;
+		const duration = src ? src.duration : cur.duration;
+		// A new video starts on its title card again, unless a moment was chosen too
+		let thumb = v.thumb_offset ?? (src ? 2 : undefined);
 		if (v.thumb_offset !== undefined) {
-			const cur = (await this.pool.query('SELECT source, duration FROM playlist_videos WHERE id = $1', [id])).rows[0];
-			if (!cur) throw new PlaylistError('Video not found', 404);
-			if (cur.source !== 'cloudinary') throw new PlaylistError("A YouTube video's thumbnail is set on YouTube.");
-			if (cur.duration != null && v.thumb_offset >= Number(cur.duration)) {
-				throw new PlaylistError(`The video is only ${Math.floor(Number(cur.duration))} seconds long.`);
+			if (source !== 'cloudinary') {
+				if (src) thumb = undefined;
+				else throw new PlaylistError("A YouTube video's thumbnail is set on YouTube.");
+			} else if (duration != null && v.thumb_offset >= Number(duration)) {
+				if (src) await destroyCopies([src.private_id]);
+				throw new PlaylistError(`The video is only ${Math.floor(Number(duration))} seconds long.`);
 			}
 		}
-		const res = await this.pool.query(
-			`UPDATE playlist_videos SET
-			   title = COALESCE($2, title),
-			   description = CASE WHEN $3::boolean THEN $4 ELSE description END,
-			   thumb_offset = COALESCE($5, thumb_offset),
-			   updated_at = NOW()
-			 WHERE id = $1 RETURNING *`,
-			[id, v.title, v.description !== undefined, v.description || null, v.thumb_offset]
-		);
-		if (!res.rows[0]) throw new PlaylistError('Video not found', 404);
+
+		const res = await this.pool
+			.query(
+				`UPDATE playlist_videos SET
+				   title = COALESCE($2, title),
+				   description = CASE WHEN $3::boolean THEN $4 ELSE description END,
+				   thumb_offset = COALESCE($5, thumb_offset),
+				   source = CASE WHEN $6::boolean THEN $7 ELSE source END,
+				   youtube_id = CASE WHEN $6::boolean THEN $8 ELSE youtube_id END,
+				   video_url = CASE WHEN $6::boolean THEN $9 ELSE video_url END,
+				   private_id = CASE WHEN $6::boolean THEN $10 ELSE private_id END,
+				   private_format = CASE WHEN $6::boolean THEN $11 ELSE private_format END,
+				   duration = CASE WHEN $6::boolean THEN $12 ELSE duration END,
+				   position = CASE WHEN $13::int IS NULL OR $13::int = playlist_id THEN position
+				                   ELSE (SELECT COALESCE(MAX(position) + 1, 0) FROM playlist_videos WHERE playlist_id = $13::int) END,
+				   playlist_id = COALESCE($13::int, playlist_id),
+				   updated_at = NOW()
+				 WHERE id = $1 RETURNING *`,
+				[
+					id,
+					v.title,
+					v.description !== undefined,
+					v.description || null,
+					thumb,
+					!!src,
+					src?.source ?? null,
+					src?.youtube_id ?? null,
+					src?.video_url ?? null,
+					src?.private_id ?? null,
+					src?.private_format ?? null,
+					src?.duration ?? null,
+					moveTo,
+				]
+			)
+			.catch(async (err) => {
+				if (src) await destroyCopies([src.private_id]);
+				throw err;
+			});
+		if (!res.rows[0]) {
+			if (src) await destroyCopies([src.private_id]);
+			throw new PlaylistError('Video not found', 404);
+		}
+		// The old private copy goes once the new video is saved
+		if (src && cur.private_id && cur.private_id !== src.private_id) await destroyCopies([cur.private_id]);
 		return adminVideo(res.rows[0]);
 	}
 
