@@ -48,6 +48,9 @@ const videoSchema = Joi.object({
 	description: Joi.string().allow('', null).max(5000),
 	/* Seconds into the video the thumbnail is taken from */
 	thumb_offset: Joi.number().min(0).max(36000),
+	/* A link shown with the video, e.g. to its article */
+	link_url: Joi.string().trim().uri({ scheme: ['http', 'https'] }).max(2000).allow('', null),
+	link_label: Joi.string().trim().max(80).allow('', null),
 });
 
 /** Frames the admin can pick a thumbnail from: the first seconds (title card), then through the video */
@@ -176,11 +179,11 @@ class PlaylistStore {
 		if (!exists.rowCount) throw new PlaylistError('Playlist not found', 404);
 		const src = await videoSource(data);
 		const res = await this.pool.query(
-			`INSERT INTO playlist_videos (playlist_id, title, description, source, youtube_id, video_url, private_id, private_format, duration, position)
-			 SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE(MAX(position) + 1, 0)
+			`INSERT INTO playlist_videos (playlist_id, title, description, source, youtube_id, video_url, private_id, private_format, duration, link_url, link_label, position)
+			 SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, COALESCE(MAX(position) + 1, 0)
 			 FROM playlist_videos WHERE playlist_id = $1
 			 RETURNING *`,
-			[playlistId, v.title, v.description || null, src.source, src.youtube_id, src.video_url, src.private_id, src.private_format, src.duration]
+			[playlistId, v.title, v.description || null, src.source, src.youtube_id, src.video_url, src.private_id, src.private_format, src.duration, v.link_url || null, v.link_label || null]
 		).catch(async (err) => {
 			await destroyCopies([src.private_id]);
 			if (err.code === '23503') throw new PlaylistError('Playlist not found', 404);
@@ -238,6 +241,8 @@ class PlaylistStore {
 				   position = CASE WHEN $13::int IS NULL OR $13::int = playlist_id THEN position
 				                   ELSE (SELECT COALESCE(MAX(position) + 1, 0) FROM playlist_videos WHERE playlist_id = $13::int) END,
 				   playlist_id = COALESCE($13::int, playlist_id),
+				   link_url = CASE WHEN $14::boolean THEN $15 ELSE link_url END,
+				   link_label = CASE WHEN $16::boolean THEN $17 ELSE link_label END,
 				   updated_at = NOW()
 				 WHERE id = $1 RETURNING *`,
 				[
@@ -254,6 +259,10 @@ class PlaylistStore {
 					src?.private_format ?? null,
 					src?.duration ?? null,
 					moveTo,
+					v.link_url !== undefined,
+					v.link_url || null,
+					v.link_label !== undefined,
+					v.link_label || null,
 				]
 			)
 			.catch(async (err) => {
@@ -353,7 +362,7 @@ class PlaylistStore {
 
 		const videos = (
 			await this.pool.query(
-				`SELECT id, playlist_id, title, description, source, youtube_id, private_id, private_format, thumb_offset, is_featured, created_at
+				`SELECT id, playlist_id, title, description, source, youtube_id, private_id, private_format, thumb_offset, is_featured, link_url, link_label, created_at
 				 FROM playlist_videos WHERE playlist_id = ANY($1) ORDER BY playlist_id, position, id`,
 				[playlists.map((p) => p.id)]
 			)
@@ -372,6 +381,8 @@ class PlaylistStore {
 						playlist_id: v.playlist_id,
 						title: v.title,
 						description: v.description,
+						link_url: v.link_url,
+						link_label: v.link_label,
 						source: v.source,
 						youtube_id: locked ? null : v.youtube_id,
 						play_url: !locked && v.source === 'cloudinary' ? playUrl(v.private_id, v.private_format) : null,
