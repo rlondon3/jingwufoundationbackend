@@ -34,7 +34,23 @@ const users_route = (app) => {
 	const index = async (req, res) => {
 		try {
 			const users = await store.index();
-			return res.status(200).json(users.map((user) => forViewer(user, req.user)));
+			const list = users.map((user) => forViewer(user, req.user));
+			if (req.user?.is_admin) {
+				// Admins see which playlists each person has unlocked (by inviting a friend, or as that friend)
+				const unlocks = (
+					await pool.query(
+						`SELECT u.user_id, p.id, p.title, u.unlocked_at
+						 FROM playlist_unlocks u JOIN playlists p ON p.id = u.playlist_id
+						 ORDER BY u.unlocked_at`
+					)
+				).rows;
+				for (const user of list) {
+					user.unlocked_playlists = unlocks
+						.filter((r) => r.user_id === user.id)
+						.map(({ id, title, unlocked_at }) => ({ id, title, unlocked_at }));
+				}
+			}
+			return res.status(200).json(list);
 		} catch (error) {
 			return res.status(400).json({ error: error.message });
 		}
