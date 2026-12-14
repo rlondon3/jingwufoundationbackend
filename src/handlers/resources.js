@@ -27,7 +27,7 @@ const resources_route = (app) => {
 	 * to anyone.
 	 */
 	const lockPaidContent = (req, resources) =>
-		resources.map((r) => {
+		(resources || []).map((r) => {
 			if (!r.is_add_on || req.user?.is_admin) return r;
 			const hasAccess = Boolean(r.user_has_access ?? r.user_has_purchased);
 			if (hasAccess) return r;
