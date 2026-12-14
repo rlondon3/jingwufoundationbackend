@@ -298,7 +298,7 @@ class ResourceStore {
           EXISTS(
             SELECT 1 FROM orders o 
             WHERE o.resource_id = r.id 
-            AND o.user_id = $2 
+            AND o.user_id = $1 
             AND o.order_status = 'completed'
             AND o.is_add_on = TRUE
           ) as user_has_purchased

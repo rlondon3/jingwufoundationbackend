@@ -270,6 +270,7 @@ class UserStore {
                 c.title as course_title,
                 c.description as course_description
 				FROM user_courses uc
+				JOIN users u ON uc.user_id = u.id
 				LEFT JOIN courses c ON uc.course_id = c.id
 				WHERE uc.user_id = $1 AND uc.course_id = $2
 			`;

@@ -91,6 +91,13 @@ const getOrCreateConversation = async (req, res) => {
 	}
 };
 
+// Someone asking for a conversation they aren't in: answer like getConversation
+// does (404), not as a server error
+const isAccessDenied = (error) =>
+	/Access denied to conversation/.test(String(error?.message || error));
+const accessDenied = (res) =>
+	res.status(404).json({ error: 'Conversation not found or access denied' });
+
 /**
  * Get conversation details
  * GET /conversations/:id
@@ -145,6 +152,7 @@ const getConversationMessages = async (req, res) => {
 
 		return res.status(200).json(messages);
 	} catch (error) {
+		if (isAccessDenied(error)) return accessDenied(res);
 		console.error('Get conversation messages error:', error);
 		return res.status(500).json({ error: 'Failed to retrieve messages' });
 	}
@@ -342,6 +350,7 @@ const deleteConversationForUser = async (req, res) => {
 			deleted_count: result.deleted_count,
 		});
 	} catch (error) {
+		if (isAccessDenied(error)) return accessDenied(res);
 		console.error('Delete conversation for user error:', error);
 		return res
 			.status(500)
@@ -366,6 +375,7 @@ const deleteConversation = async (req, res) => {
 			deleted_count: result.deleted_count,
 		});
 	} catch (error) {
+		if (isAccessDenied(error)) return accessDenied(res);
 		console.error('Delete conversation error:', error);
 		return res.status(500).json({ error: 'Failed to delete conversation' });
 	}
