@@ -1,6 +1,7 @@
 require('dotenv').config({ path: require('path').join(__dirname, '../.env') });
 const express = require('express');
 const { Pool } = require('pg');
+const { guardPool } = require('./utilis/poolGuard');
 const cors = require('cors');
 const helmet = require('helmet');
 const morgan = require('morgan');
@@ -48,6 +49,9 @@ const pool = new Pool({
 	connectionTimeoutMillis: 5000, // Return an error after 5 seconds if connection could not be established
 	allowExitOnIdle: true, // Allow pool to exit when idle
 });
+
+// Reclaim connections that code took and never returned (see utilis/poolGuard)
+guardPool(pool);
 
 // Connection leak detection (development only)
 if (process.env.NODE_ENV === 'development') {

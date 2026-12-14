@@ -1,3 +1,4 @@
+const net = require('net');
 require('dotenv').config();
 const {
 	TermsOfServiceStore,
@@ -19,11 +20,11 @@ const auditInfo = (req) => {
 		req.ip ||
 		null;
 
-	// Clean up IPv6-mapped IPv4 addresses
-	const cleanIpAddress =
-		ipAddress && ipAddress.includes('::ffff:')
-			? ipAddress.replace('::ffff:', '')
-			: ipAddress;
+	// X-Forwarded-For can hold a chain ("visitor, proxy, ..."): the visitor is the
+	// first. Strip IPv6-mapped IPv4 prefixes, and store nothing rather than a value
+	// the inet column would reject (that rejection used to fail every sign-up).
+	const first = ipAddress ? String(ipAddress).split(',')[0].trim().replace(/^::ffff:/, '') : null;
+	const cleanIpAddress = first && net.isIP(first) ? first : null;
 
 	return { ipAddress, cleanIpAddress, userAgent: req.get('User-Agent') || null };
 };
@@ -83,7 +84,7 @@ const terms_route = (app) => {
 		const userId = parseInt(req.params.id);
 		const { version } = req.body;
 
-		const { ipAddress, cleanIpAddress, userAgent } = auditInfo(req);
+		const { cleanIpAddress, userAgent } = auditInfo(req);
 
 		try {
 			const currentVersion =
@@ -93,7 +94,7 @@ const terms_route = (app) => {
 			const { error } = handleTermsErrors({
 				user_id: userId,
 				version: currentVersion,
-				ip_address: ipAddress,
+				ip_address: cleanIpAddress,
 				user_agent: userAgent,
 			});
 

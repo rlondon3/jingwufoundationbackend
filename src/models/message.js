@@ -57,12 +57,10 @@ class MessageStore {
 	 */
 	async getOrCreateConversation(userId1, userId2) {
 		try {
-			const client = await this.pool.connect();
-			const res = await client.query(
+			const res = await this.pool.query(
 				'SELECT get_or_create_conversation($1, $2) as conversation_id',
 				[userId1, userId2]
 			);
-			client.release();
 			return res.rows[0].conversation_id;
 		} catch (error) {
 			throw new Error(`Could not get or create conversation: ${error}`);
@@ -167,8 +165,6 @@ class MessageStore {
 	 */
 	async sendMessage(senderId, recipientId, text) {
 		try {
-			const client = await this.pool.connect();
-
 			// Get or create conversation
 			const conversationId = await this.getOrCreateConversation(
 				senderId,
@@ -181,8 +177,7 @@ class MessageStore {
         VALUES ($1, $2, $3, 'sent', CURRENT_TIMESTAMP) RETURNING *
       `;
 
-			const res = await client.query(sql, [conversationId, senderId, text]);
-			client.release();
+			const res = await this.pool.query(sql, [conversationId, senderId, text]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not send message: ${error}`);
