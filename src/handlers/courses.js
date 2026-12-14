@@ -14,6 +14,13 @@ const {
 const { UserStore } = require('../models/user');
 const { MembershipStore } = require('../models/membership');
 const {
+	prepareLessonVideoLater,
+	prepareAllLessonVideos,
+	withPlayLinks,
+	copiesFor,
+	destroyQuietly,
+} = require('../utilis/lessonVideos');
+const {
 	LAUNCH_CODE_PATTERN,
 	getLaunchCode,
 	hasLaunchCode,
@@ -48,6 +55,14 @@ const splitLaunchCode = (input) => {
  */
 
 const courses_route = (app) => {
+	// Private copies of lesson videos: catch up shortly after start, then hourly
+	if (process.env.NODE_ENV !== 'test') {
+		const sweep = () =>
+			prepareAllLessonVideos(app.locals.pool).catch((err) => console.error('Lesson video sweep failed:', err.message));
+		setTimeout(sweep, 90 * 1000).unref();
+		setInterval(sweep, 60 * 60 * 1000).unref();
+	}
+
 	const pool = app.locals.pool;
 	const store = new CourseStore(pool);
 
@@ -62,7 +77,7 @@ const courses_route = (app) => {
 		const allowed =
 			req.user?.is_admin ||
 			(req.user?.id && courseId && (await new UserStore(req.app.locals.pool).isUserEnrolled(req.user.id, courseId)));
-		if (allowed) return lessons;
+		if (allowed) return req.user?.is_admin ? lessons : withPlayLinks(req.app.locals.pool, lessons);
 		return (lessons || []).map((l) => (l ? { ...l, content_url: null, content_text: null } : l));
 	};
 
@@ -108,6 +123,17 @@ const courses_route = (app) => {
 					lessons: (module.lessons || []).map((lesson) =>
 						lesson ? { ...lesson, content_url: null, content_text: null } : lesson
 					),
+				}));
+			} else if (!req.user?.is_admin) {
+				// Students play lesson videos through expiring links to private copies
+				const linked = await withPlayLinks(
+					req.app.locals.pool,
+					course.modules.flatMap((m) => (m.lessons || []).filter(Boolean))
+				);
+				const byId = new Map(linked.map((l) => [l.id, l]));
+				course.modules = course.modules.map((module) => ({
+					...module,
+					lessons: (module.lessons || []).map((l) => (l && byId.has(l.id) ? byId.get(l.id) : l)),
 				}));
 			}
 
@@ -237,8 +263,10 @@ const courses_route = (app) => {
 				return res.status(404).json({ error: 'Course not found' });
 			}
 
-			// Delete the course from database
+			// Delete the course from database (and its lessons' private video copies)
+			const copies = await copiesFor(req.app.locals.pool, { courseId: parseInt(req.params.id) });
 			const deletedCourse = await store.delete(parseInt(req.params.id));
+			destroyQuietly(copies);
 
 			// Clean up Cloudinary images if they exist
 			if (courseToDelete.image_url) {
@@ -480,7 +508,9 @@ const courses_route = (app) => {
 	const deleteModule = async (req, res) => {
 		try {
 			const store = new CourseStore(req.app.locals.pool);
+			const copies = await copiesFor(req.app.locals.pool, { moduleId: parseInt(req.params.id) });
 			const deletedModule = await store.deleteModule(parseInt(req.params.id));
+			if (deletedModule) destroyQuietly(copies);
 
 			if (!deletedModule) {
 				return res.status(404).json({ error: 'Module not found' });
@@ -568,6 +598,7 @@ const courses_route = (app) => {
 			}
 
 			const newLesson = await store.createLesson(lesson);
+			prepareLessonVideoLater(req.app.locals.pool, newLesson?.id);
 			return res.status(201).json(newLesson);
 		} catch (error) {
 			console.error('Create lesson error:', error);
@@ -604,6 +635,7 @@ const courses_route = (app) => {
 				req.body,
 				parseInt(req.params.id)
 			);
+			prepareLessonVideoLater(req.app.locals.pool, parseInt(req.params.id));
 
 			// Clean up old Cloudinary content if it changed
 			if (
@@ -656,8 +688,9 @@ const courses_route = (app) => {
 				return res.status(404).json({ error: 'Lesson not found' });
 			}
 
-			// Delete the lesson from database
+			// Delete the lesson from database (and its video's private copy)
 			const deletedLesson = await store.deleteLesson(parseInt(req.params.id));
+			destroyQuietly([lessonToDelete.private_id]);
 
 			// Clean up Cloudinary content if it exists
 			if (lessonToDelete.content_url) {
@@ -753,6 +786,7 @@ const courses_route = (app) => {
 				// Return updated course with features
 				const fullCourse = await store.show(courseId);
 				fullCourse.launch_code = await getLaunchCode(req.app.locals.pool, courseId);
+				syncMembers(req.app.locals.pool, updatedCourse);
 				res.json(fullCourse);
 			} catch (error) {
 				console.error('Update course error:', error);

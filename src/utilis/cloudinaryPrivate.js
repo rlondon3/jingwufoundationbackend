@@ -63,8 +63,8 @@ const parsePublicVideo = (url) => {
 	return m ? { publicId: m[1], format: m[2].toLowerCase() } : { publicId: file, format: 'mp4' };
 };
 
-const privateIdFor = (publicId) =>
-	`playlists/private/${publicId.split('/').pop().slice(0, 80)}_${crypto.randomBytes(4).toString('hex')}`;
+const privateIdFor = (publicId, folder = 'playlists/private') =>
+	`${folder}/${publicId.split('/').pop().slice(0, 80)}_${crypto.randomBytes(4).toString('hex')}`;
 
 /**
  * Make the private copy a playlist plays from.
@@ -79,9 +79,9 @@ const privateIdFor = (publicId) =>
  *  move = false: a video that's also used elsewhere (an article, the media
  *                page); the public one is left alone.
  */
-const makePrivate = async (publicUrl, { move }) => {
+const makePrivate = async (publicUrl, { move, folder }) => {
 	const { publicId, format } = parsePublicVideo(publicUrl);
-	const target = privateIdFor(publicId);
+	const target = privateIdFor(publicId, folder);
 	const optimized = publicUrl.replace('/video/upload/', '/video/upload/q_auto,vc_h264/').replace(/\.[a-z0-9]+$/i, '.mp4');
 	let result;
 	try {
