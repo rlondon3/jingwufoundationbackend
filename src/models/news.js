@@ -34,9 +34,7 @@ GROUP BY n.id
 ORDER BY n.is_important DESC, n.publish_at DESC, n.created_at DESC
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql);
-			client.release();
+			const res = await this.pool.query(sql);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Can't retrieve news: ${error}`);
@@ -59,9 +57,7 @@ GROUP BY n.id
 ORDER BY n.created_at DESC
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql);
-			client.release();
+			const res = await this.pool.query(sql);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Can't retrieve all news: ${error}`);
@@ -84,9 +80,7 @@ WHERE n.id = $1
 GROUP BY n.id
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [id]);
-			client.release();
+			const res = await this.pool.query(sql, [id]);
 
 			if (res.rows.length === 0) {
 				return null;
@@ -239,9 +233,7 @@ GROUP BY n.id
 	async delete(id) {
 		try {
 			const sql = 'DELETE FROM news WHERE id = $1 RETURNING *';
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [id]);
-			client.release();
+			const res = await this.pool.query(sql, [id]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not delete news article: ${error}`);
@@ -279,9 +271,7 @@ GROUP BY n.id
 	async incrementViewCount(id) {
 		try {
 			const sql = 'UPDATE news SET view_count = view_count + 1 WHERE id = $1';
-			const client = await this.pool.connect();
-			await client.query(sql, [id]);
-			client.release();
+			await this.pool.query(sql, [id]);
 		} catch (error) {
 			// Don't throw error for view count updates
 			console.error('Failed to increment view count:', error);
@@ -310,9 +300,7 @@ GROUP BY n.id
 ORDER BY n.is_important DESC, n.publish_at DESC, n.created_at DESC
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [tagName]);
-			client.release();
+			const res = await this.pool.query(sql, [tagName]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Can't retrieve news by tag: ${error}`);
@@ -337,9 +325,7 @@ GROUP BY n.id
 ORDER BY n.is_important DESC, n.publish_at DESC, n.created_at DESC
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [`%${searchTerm}%`]);
-			client.release();
+			const res = await this.pool.query(sql, [`%${searchTerm}%`]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Can't search news articles: ${error}`);
@@ -360,9 +346,7 @@ ORDER BY n.is_important DESC, n.publish_at DESC, n.created_at DESC
         ORDER BY usage_count DESC, tag_name
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql);
-			client.release();
+			const res = await this.pool.query(sql);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Can't retrieve tags: ${error}`);
@@ -389,9 +373,7 @@ ORDER BY n.is_important DESC, n.publish_at DESC, n.created_at DESC
         FROM news
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql);
-			client.release();
+			const res = await this.pool.query(sql);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Can't retrieve news statistics: ${error}`);

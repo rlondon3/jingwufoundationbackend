@@ -19,7 +19,6 @@ class BookingsStore {
 	 * Create new booking
 	 */
 	async createBooking(bookingData) {
-		let client;
 		try {
 			// Only check for booking conflicts for scheduled appointments (live_consultation, intensive_mentorship)
 			// Written guidance and video review don't have specific time slots
@@ -56,8 +55,7 @@ class BookingsStore {
         RETURNING *
       `;
 
-			client = await this.pool.connect();
-			const res = await client.query(sql, [
+			const res = await this.pool.query(sql, [
 				bookingGuid,
 				bookingData.appointment_type,
 				bookingData.full_name,
@@ -70,13 +68,8 @@ class BookingsStore {
 				bookingData.status || 'scheduled',
 			]);
 
-			client.release();
 			return res.rows[0];
 		} catch (error) {
-			// Ensure client is released even if an error occurs
-			if (client) {
-				client.release();
-			}
 			throw new Error(`Could not create booking: ${error}`);
 		}
 	}
@@ -96,9 +89,7 @@ class BookingsStore {
         WHERE b.id = $1
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [id]);
-			client.release();
+			const res = await this.pool.query(sql, [id]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not get booking by ID: ${error}`);
@@ -120,9 +111,7 @@ class BookingsStore {
         WHERE b.booking_guid = $1
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [guid]);
-			client.release();
+			const res = await this.pool.query(sql, [guid]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not get booking by GUID: ${error}`);
@@ -144,9 +133,7 @@ class BookingsStore {
         ORDER BY b.start_time
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [email]);
-			client.release();
+			const res = await this.pool.query(sql, [email]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not get bookings by email: ${error}`);
@@ -165,9 +152,7 @@ class BookingsStore {
         ORDER BY b.start_time
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId]);
-			client.release();
+			const res = await this.pool.query(sql, [userId]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not get bookings by user ID: ${error}`);
@@ -178,7 +163,6 @@ class BookingsStore {
 	 * Get bookings by date range
 	 */
 	async getBookingsByDateRange(startDate, endDate) {
-		let client;
 		try {
 			const sql = `
         SELECT 
@@ -191,15 +175,9 @@ class BookingsStore {
         ORDER BY b.start_time
       `;
 
-			client = await this.pool.connect();
-			const res = await client.query(sql, [startDate, endDate]);
-			client.release();
+			const res = await this.pool.query(sql, [startDate, endDate]);
 			return res.rows;
 		} catch (error) {
-			// Ensure client is released even if an error occurs
-			if (client) {
-				client.release();
-			}
 			throw new Error(`Could not get bookings by date range: ${error}`);
 		}
 	}
@@ -220,9 +198,7 @@ class BookingsStore {
         ORDER BY b.start_time
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [status]);
-			client.release();
+			const res = await this.pool.query(sql, [status]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not get bookings by status: ${error}`);
@@ -245,9 +221,7 @@ class BookingsStore {
         LIMIT $1 OFFSET $2
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [limit, offset]);
-			client.release();
+			const res = await this.pool.query(sql, [limit, offset]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not get all bookings: ${error}`);
@@ -321,9 +295,7 @@ class BookingsStore {
 
 			values.push(id);
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, values);
-			client.release();
+			const res = await this.pool.query(sql, values);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not update booking: ${error}`);
@@ -343,9 +315,7 @@ class BookingsStore {
         RETURNING *
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [status, id]);
-			client.release();
+			const res = await this.pool.query(sql, [status, id]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not update booking status: ${error}`);
@@ -359,9 +329,7 @@ class BookingsStore {
 		try {
 			const sql = 'DELETE FROM bookings WHERE id = $1 RETURNING *';
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [id]);
-			client.release();
+			const res = await this.pool.query(sql, [id]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not delete booking: ${error}`);
@@ -376,11 +344,9 @@ class BookingsStore {
 	 * Check for booking conflicts with given time range
 	 */
 	async checkBookingConflicts(startTime, endTime, appointmentType = null) {
-		let client;
 		try {
 			// Only check conflicts with other scheduled appointment types
 			// Written guidance and video review are asynchronous and don't conflict with scheduled appointments
-			client = await this.pool.connect();
 			
 			// Get all potentially conflicting bookings (exclude far future/past dates used for async/subscription consultations)
 			const sql = `
@@ -392,8 +358,7 @@ class BookingsStore {
 				AND (start_time::date <= $2::date AND end_time::date >= $1::date)
 			`;
 			
-			const result = await client.query(sql, [startTime, endTime]);
-			client.release();
+			const result = await this.pool.query(sql, [startTime, endTime]);
 			
 			// Filter for actual time-of-day conflicts
 			const newStart = new Date(startTime);
@@ -413,10 +378,6 @@ class BookingsStore {
 			
 			return conflicts;
 		} catch (error) {
-			// Ensure client is released even if an error occurs
-			if (client) {
-				client.release();
-			}
 			throw new Error(`Could not check booking conflicts: ${error}`);
 		}
 	}
@@ -502,9 +463,7 @@ class BookingsStore {
         FROM bookings
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql);
-			client.release();
+			const res = await this.pool.query(sql);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not get booking statistics: ${error}`);
@@ -529,9 +488,7 @@ class BookingsStore {
         LIMIT $1
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [limit]);
-			client.release();
+			const res = await this.pool.query(sql, [limit]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not get upcoming bookings: ${error}`);

@@ -27,9 +27,7 @@ class CourseStore {
         GROUP BY c.id 
         ORDER BY c.created_at DESC
       `;
-			const client = await this.pool.connect();
-			const res = await client.query(sql);
-			client.release();
+			const res = await this.pool.query(sql);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Can't retrieve courses: ${error}`);
@@ -42,14 +40,12 @@ class CourseStore {
 	async show(id) {
 		try {
 			
-			const client = await this.pool.connect();
 
 			// Get course basic info
 			const courseSql = 'SELECT * FROM courses WHERE id = $1';
-			const courseRes = await client.query(courseSql, [id]);
+			const courseRes = await this.pool.query(courseSql, [id]);
 
 			if (courseRes.rows.length === 0) {
-				client.release();
 				return null;
 			}
 
@@ -61,7 +57,7 @@ class CourseStore {
 				JOIN course_course_features ccf ON cf.id = ccf.feature_id
 				WHERE ccf.course_id = $1
 			`;
-			const featuresRes = await client.query(featuresSql, [id]);
+			const featuresRes = await this.pool.query(featuresSql, [id]);
 
 			// Get modules with lessons (NOW INCLUDING content fields)
 			const modulesSql = `
@@ -84,9 +80,8 @@ class CourseStore {
 				GROUP BY m.id
 				ORDER BY m.order_sequence
 			`;
-			const modulesRes = await client.query(modulesSql, [id]);
+			const modulesRes = await this.pool.query(modulesSql, [id]);
 
-			client.release();
 
 			return {
 				...course,
@@ -103,7 +98,6 @@ class CourseStore {
 	 */
 	async create(course) {
 		try {
-			const client = await this.pool.connect();
 
 			const sql = `
   INSERT INTO courses (title, category, description, thumbnail_url, instructor_name, 
@@ -114,7 +108,7 @@ class CourseStore {
           COALESCE($15, '50% 50%')) RETURNING *
 `;
 
-			const res = await client.query(sql, [
+			const res = await this.pool.query(sql, [
 				course.title,
 				course.category,
 				course.description,
@@ -132,7 +126,6 @@ class CourseStore {
 				course.thumbnail_focus || null,
 			]);
 
-			client.release();
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not create course: ${error}`);
@@ -154,8 +147,7 @@ class CourseStore {
   WHERE id=$16 RETURNING *
 `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [
+			const res = await this.pool.query(sql, [
 				course.title,
 				course.category,
 				course.description,
@@ -174,7 +166,6 @@ class CourseStore {
 				id,
 			]);
 
-			client.release();
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not update course: ${error}`);
@@ -187,9 +178,7 @@ class CourseStore {
 	async delete(id) {
 		try {
 			const sql = 'DELETE FROM courses WHERE id=$1 RETURNING *';
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [id]);
-			client.release();
+			const res = await this.pool.query(sql, [id]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not delete course: ${error}`);
@@ -210,15 +199,13 @@ class CourseStore {
         VALUES ($1, $2, $3, $4) RETURNING *
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [
+			const res = await this.pool.query(sql, [
 				module.course_id,
 				module.title,
 				module.description,
 				module.order_sequence,
 			]);
 
-			client.release();
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not create module: ${error}`);
@@ -236,14 +223,12 @@ class CourseStore {
 			WHERE id=$3 RETURNING *
 		  `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [
+			const res = await this.pool.query(sql, [
 				module.title,
 				module.description,
 				id,
 			]);
 
-			client.release();
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not update module: ${error}`);
@@ -256,9 +241,7 @@ class CourseStore {
 	async deleteModule(id) {
 		try {
 			const sql = 'DELETE FROM modules WHERE id=$1 RETURNING *';
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [id]);
-			client.release();
+			const res = await this.pool.query(sql, [id]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not delete module: ${error}`);
@@ -280,8 +263,7 @@ class CourseStore {
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [
+			const res = await this.pool.query(sql, [
 				lesson.module_id,
 				lesson.title,
 				lesson.lesson_type,
@@ -292,7 +274,6 @@ class CourseStore {
 				lesson.is_required !== false,
 			]);
 
-			client.release();
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not create lesson: ${error}`);
@@ -315,9 +296,7 @@ class CourseStore {
             ORDER BY m.order_sequence, l.order_sequence
         `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [courseId]);
-			client.release();
+			const res = await this.pool.query(sql, [courseId]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not get lessons by course: ${error}`);
@@ -335,9 +314,7 @@ class CourseStore {
             ORDER BY order_sequence
         `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [moduleId]);
-			client.release();
+			const res = await this.pool.query(sql, [moduleId]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not get lessons by module: ${error}`);
@@ -355,9 +332,7 @@ class CourseStore {
             WHERE module_id = $1
         `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [moduleId]);
-			client.release();
+			const res = await this.pool.query(sql, [moduleId]);
 			return res.rows[0].next_order;
 		} catch (error) {
 			throw new Error(`Could not get next lesson order sequence: ${error}`);
@@ -390,13 +365,13 @@ class CourseStore {
 			}
 
 			await client.query('COMMIT');
-			client.release();
 
 			return true;
 		} catch (error) {
-			await client.query('ROLLBACK');
-			client.release();
+			await client.query('ROLLBACK').catch(() => {});
 			throw new Error(`Could not reorder lessons: ${error}`);
+		} finally {
+			client.release();
 		}
 	}
 
@@ -493,13 +468,13 @@ class CourseStore {
 			}
 
 			await client.query('COMMIT');
-			client.release();
 
 			return true;
 		} catch (error) {
-			await client.query('ROLLBACK');
-			client.release();
+			await client.query('ROLLBACK').catch(() => {});
 			throw new Error(`Could not reorder modules: ${error}`);
+		} finally {
+			client.release();
 		}
 	}
 
@@ -515,8 +490,7 @@ class CourseStore {
         WHERE id=$8 RETURNING *
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [
+			const res = await this.pool.query(sql, [
 				lesson.title,
 				lesson.lesson_type,
 				lesson.content_url,
@@ -527,7 +501,6 @@ class CourseStore {
 				id,
 			]);
 
-			client.release();
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not update lesson: ${error}`);
@@ -540,9 +513,7 @@ class CourseStore {
 	async deleteLesson(id) {
 		try {
 			const sql = 'DELETE FROM lessons WHERE id=$1 RETURNING *';
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [id]);
-			client.release();
+			const res = await this.pool.query(sql, [id]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not delete lesson: ${error}`);
@@ -550,8 +521,9 @@ class CourseStore {
 	}
 
 	async storeQuizResponses(userId, lessonId, responses, attemptNumber = 1) {
+		let client;
 		try {
-			const client = await this.pool.connect();
+			client = await this.pool.connect();
 			await client.query('BEGIN');
 
 			// Delete existing responses for this attempt (if retaking)
@@ -581,12 +553,12 @@ class CourseStore {
 			}
 
 			await client.query('COMMIT');
-			client.release();
 			return true;
 		} catch (error) {
-			await client.query('ROLLBACK');
-			client.release();
+			if (client) await client.query('ROLLBACK').catch(() => {});
 			throw new Error(`Could not store quiz responses: ${error}`);
+		} finally {
+			client?.release();
 		}
 	}
 
@@ -608,9 +580,7 @@ class CourseStore {
 
 			sql += ' ORDER BY attempt_number DESC, answered_at';
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, params);
-			client.release();
+			const res = await this.pool.query(sql, params);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not get quiz responses: ${error}`);
@@ -639,9 +609,7 @@ class CourseStore {
 				ORDER BY success_rate ASC
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [lessonId]);
-			client.release();
+			const res = await this.pool.query(sql, [lessonId]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not get quiz analytics: ${error}`);
@@ -670,9 +638,7 @@ class CourseStore {
 				ORDER BY attempt_number DESC
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId, lessonId]);
-			client.release();
+			const res = await this.pool.query(sql, [userId, lessonId]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not get quiz attempts: ${error}`);
@@ -692,8 +658,9 @@ class CourseStore {
 		quizScore = null,
 		quizResponses = null
 	) {
+		let client;
 		try {
-			const client = await this.pool.connect();
+			client = await this.pool.connect();
 			await client.query('BEGIN');
 
 			// If this is a quiz lesson and we have responses, store them first
@@ -744,12 +711,12 @@ class CourseStore {
 			const res = await client.query(sql, [userId, lessonId, quizScore]);
 
 			await client.query('COMMIT');
-			client.release();
 			return res.rows[0];
 		} catch (error) {
-			await client.query('ROLLBACK');
-			client.release();
+			if (client) await client.query('ROLLBACK').catch(() => {});
 			throw new Error(`Could not mark lesson complete: ${error}`);
+		} finally {
+			client?.release();
 		}
 	}
 	/**
@@ -774,9 +741,7 @@ class CourseStore {
         GROUP BY c.id, c.title
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId, courseId]);
-			client.release();
+			const res = await this.pool.query(sql, [userId, courseId]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not get course progress: ${error}`);
@@ -806,9 +771,7 @@ class CourseStore {
         ORDER BY m.order_sequence, l.order_sequence
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId, courseId]);
-			client.release();
+			const res = await this.pool.query(sql, [userId, courseId]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not get user lesson progress: ${error}`);
@@ -826,9 +789,7 @@ class CourseStore {
 		try {
 			const sql =
 				'SELECT DISTINCT category FROM courses ORDER BY category';
-			const client = await this.pool.connect();
-			const res = await client.query(sql);
-			client.release();
+			const res = await this.pool.query(sql);
 			return res.rows.map((row) => row.category);
 		} catch (error) {
 			throw new Error(`Could not get categories: ${error}`);
@@ -846,9 +807,7 @@ class CourseStore {
         ORDER BY title
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [`%${searchTerm}%`]);
-			client.release();
+			const res = await this.pool.query(sql, [`%${searchTerm}%`]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not search courses: ${error}`);
@@ -857,10 +816,9 @@ class CourseStore {
 
 	async updateCourseFeatures(courseId, featureIds) {
 		try {
-			const client = await this.pool.connect();
 
 			// Delete existing course features
-			await client.query(
+			await this.pool.query(
 				'DELETE FROM course_course_features WHERE course_id = $1',
 				[courseId]
 			);
@@ -874,10 +832,9 @@ class CourseStore {
 				const sql = `INSERT INTO course_course_features (course_id, feature_id) VALUES ${values}`;
 				const params = [courseId, ...featureIds];
 
-				await client.query(sql, params);
+				await this.pool.query(sql, params);
 			}
 
-			client.release();
 		} catch (error) {
 			throw new Error(`Could not update course features: ${error}`);
 		}
@@ -900,9 +857,7 @@ class CourseStore {
             RETURNING *
         `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [moduleId]);
-			client.release();
+			const res = await this.pool.query(sql, [moduleId]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not normalize lesson order: ${error}`);

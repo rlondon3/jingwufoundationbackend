@@ -43,9 +43,7 @@ class MessageStore {
         ORDER BY cl.last_message_at DESC
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId]);
-			client.release();
+			const res = await this.pool.query(sql, [userId]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Can't retrieve user conversations: ${error}`);
@@ -93,9 +91,7 @@ class MessageStore {
         WHERE c.id = $1 AND ($2 = c.user1_id OR $2 = c.user2_id)
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [conversationId, userId]);
-			client.release();
+			const res = await this.pool.query(sql, [conversationId, userId]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Can't find conversation: ${error}`);
@@ -122,11 +118,9 @@ class MessageStore {
         WHERE id = $1 AND ($2 = user1_id OR $2 = user2_id)
       `;
 
-			const client = await this.pool.connect();
-			const accessRes = await client.query(accessSql, [conversationId, userId]);
+			const accessRes = await this.pool.query(accessSql, [conversationId, userId]);
 
 			if (accessRes.rows.length === 0) {
-				client.release();
 				throw new Error('Access denied to conversation');
 			}
 
@@ -147,13 +141,12 @@ class MessageStore {
         LIMIT $3 OFFSET $4
       `;
 
-			const res = await client.query(sql, [
+			const res = await this.pool.query(sql, [
 				conversationId,
 				userId,
 				limit,
 				offset,
 			]);
-			client.release();
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Can't retrieve conversation messages: ${error}`);
@@ -200,9 +193,7 @@ class MessageStore {
         RETURNING *
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [messageId, userId]);
-			client.release();
+			const res = await this.pool.query(sql, [messageId, userId]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not mark message as read: ${error}`);
@@ -227,9 +218,7 @@ class MessageStore {
         )
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [conversationId, userId]);
-			client.release();
+			const res = await this.pool.query(sql, [conversationId, userId]);
 			return { marked_count: res.rowCount };
 		} catch (error) {
 			throw new Error(`Could not mark conversation as read: ${error}`);
@@ -252,11 +241,9 @@ class MessageStore {
         WHERE m.id = $1 AND (c.user1_id = $2 OR c.user2_id = $2)
       `;
 
-			const client = await this.pool.connect();
-			const accessRes = await client.query(accessSql, [messageId, userId]);
+			const accessRes = await this.pool.query(accessSql, [messageId, userId]);
 
 			if (accessRes.rows.length === 0) {
-				client.release();
 				throw new Error('Message not found or access denied');
 			}
 
@@ -268,8 +255,7 @@ class MessageStore {
         RETURNING *
       `;
 
-			const res = await client.query(sql, [messageId, userId]);
-			client.release();
+			const res = await this.pool.query(sql, [messageId, userId]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not delete message for user: ${error}`);
@@ -287,9 +273,7 @@ class MessageStore {
         RETURNING *
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [messageId, userId]);
-			client.release();
+			const res = await this.pool.query(sql, [messageId, userId]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not restore message for user: ${error}`);
@@ -310,9 +294,7 @@ class MessageStore {
         RETURNING *
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [messageId, userId]);
-			client.release();
+			const res = await this.pool.query(sql, [messageId, userId]);
 
 			if (res.rows.length === 0) {
 				throw new Error('Message not found or access denied');
@@ -329,17 +311,15 @@ class MessageStore {
 	 */
 	async deleteConversationForUser(conversationId, userId) {
 		try {
-			const client = await this.pool.connect();
 
 			// Verify user has access to this conversation
 			const accessSql = `
         SELECT id FROM conversations 
         WHERE id = $1 AND ($2 = user1_id OR $2 = user2_id)
       `;
-			const accessRes = await client.query(accessSql, [conversationId, userId]);
+			const accessRes = await this.pool.query(accessSql, [conversationId, userId]);
 
 			if (accessRes.rows.length === 0) {
-				client.release();
 				throw new Error('Access denied to conversation');
 			}
 
@@ -355,7 +335,7 @@ class MessageStore {
         )
       `;
 
-			const res = await client.query(deleteSql, [conversationId, userId]);
+			const res = await this.pool.query(deleteSql, [conversationId, userId]);
 
 			// Check if all messages in conversation are now deleted by both users
 			const checkAllDeletedSql = `
@@ -365,15 +345,14 @@ class MessageStore {
         LEFT JOIN message_deletions md ON m.id = md.message_id
         WHERE m.conversation_id = $1
       `;
-			const checkRes = await client.query(checkAllDeletedSql, [conversationId]);
+			const checkRes = await this.pool.query(checkAllDeletedSql, [conversationId]);
 			
 			// If all messages are deleted by all users, delete the conversation
 			if (checkRes.rows[0].total_messages > 0 && 
 				checkRes.rows[0].deleted_messages >= checkRes.rows[0].total_messages * 2) {
-				await client.query('DELETE FROM conversations WHERE id = $1', [conversationId]);
+				await this.pool.query('DELETE FROM conversations WHERE id = $1', [conversationId]);
 			}
 
-			client.release();
 			return { deleted_count: res.rowCount };
 		} catch (error) {
 			throw new Error(`Could not delete conversation for user: ${error}`);
@@ -385,39 +364,36 @@ class MessageStore {
 	 */
 	async deleteConversation(conversationId, userId) {
 		try {
-			const client = await this.pool.connect();
 
 			// Verify user has access to this conversation
 			const accessSql = `
         SELECT id FROM conversations 
         WHERE id = $1 AND ($2 = user1_id OR $2 = user2_id)
       `;
-			const accessRes = await client.query(accessSql, [conversationId, userId]);
+			const accessRes = await this.pool.query(accessSql, [conversationId, userId]);
 
 			if (accessRes.rows.length === 0) {
-				client.release();
 				throw new Error('Access denied to conversation');
 			}
 
 			// Count messages before deletion
-			const countRes = await client.query(
+			const countRes = await this.pool.query(
 				'SELECT COUNT(*) as count FROM messages WHERE conversation_id = $1', 
 				[conversationId]
 			);
 
 			// Delete all message_deletions first (foreign key constraint)
-			await client.query(
+			await this.pool.query(
 				'DELETE FROM message_deletions WHERE message_id IN (SELECT id FROM messages WHERE conversation_id = $1)', 
 				[conversationId]
 			);
 
 			// Delete all messages in the conversation
-			await client.query('DELETE FROM messages WHERE conversation_id = $1', [conversationId]);
+			await this.pool.query('DELETE FROM messages WHERE conversation_id = $1', [conversationId]);
 
 			// Delete the conversation itself
-			await client.query('DELETE FROM conversations WHERE id = $1', [conversationId]);
+			await this.pool.query('DELETE FROM conversations WHERE id = $1', [conversationId]);
 
-			client.release();
 			return { deleted_count: parseInt(countRes.rows[0].count) };
 		} catch (error) {
 			throw new Error(`Could not delete conversation: ${error}`);
@@ -443,9 +419,7 @@ class MessageStore {
         LIMIT $2
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId, limit]);
-			client.release();
+			const res = await this.pool.query(sql, [userId, limit]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not get user deleted messages: ${error}`);
@@ -474,9 +448,7 @@ class MessageStore {
         )
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId]);
-			client.release();
+			const res = await this.pool.query(sql, [userId]);
 			return parseInt(res.rows[0].unread_count);
 		} catch (error) {
 			throw new Error(`Could not get unread count: ${error}`);
@@ -511,9 +483,7 @@ class MessageStore {
         LIMIT $2
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId, limit]);
-			client.release();
+			const res = await this.pool.query(sql, [userId, limit]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not get recent messages: ${error}`);
@@ -544,9 +514,7 @@ class MessageStore {
         LIMIT $3
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId, `%${searchTerm}%`, limit]);
-			client.release();
+			const res = await this.pool.query(sql, [userId, `%${searchTerm}%`, limit]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not search messages: ${error}`);
@@ -567,9 +535,7 @@ class MessageStore {
         ORDER BY last_message_at DESC
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql);
-			client.release();
+			const res = await this.pool.query(sql);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Can't retrieve all conversations: ${error}`);
@@ -594,9 +560,7 @@ class MessageStore {
         WHERE text != '[Message deleted]'
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql);
-			client.release();
+			const res = await this.pool.query(sql);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not get message statistics: ${error}`);

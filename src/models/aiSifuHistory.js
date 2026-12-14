@@ -27,8 +27,7 @@ class AIConversationStore {
         RETURNING *
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [
+			const res = await this.pool.query(sql, [
 				conversationData.user_id,
 				conversationData.question_text,
 				conversationData.response_text,
@@ -39,7 +38,6 @@ class AIConversationStore {
 				conversationData.session_id || null,
 			]);
 
-			client.release();
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not save conversation: ${error}`);
@@ -63,9 +61,7 @@ class AIConversationStore {
         LIMIT $2 OFFSET $3
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId, limit, offset]);
-			client.release();
+			const res = await this.pool.query(sql, [userId, limit, offset]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not get user conversations: ${error}`);
@@ -87,9 +83,7 @@ class AIConversationStore {
         WHERE ch.id = $1 AND ch.user_id = $2
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [conversationId, userId]);
-			client.release();
+			const res = await this.pool.query(sql, [conversationId, userId]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not get conversation: ${error}`);
@@ -113,9 +107,7 @@ class AIConversationStore {
         LIMIT $3
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId, `%${searchTerm}%`, limit]);
-			client.release();
+			const res = await this.pool.query(sql, [userId, `%${searchTerm}%`, limit]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not search conversations: ${error}`);
@@ -138,9 +130,7 @@ class AIConversationStore {
         LIMIT $3
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId, courseId, limit]);
-			client.release();
+			const res = await this.pool.query(sql, [userId, courseId, limit]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not get conversations by course: ${error}`);
@@ -158,9 +148,7 @@ class AIConversationStore {
         RETURNING *
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [conversationId, userId]);
-			client.release();
+			const res = await this.pool.query(sql, [conversationId, userId]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not delete conversation: ${error}`);
@@ -184,9 +172,7 @@ class AIConversationStore {
         WHERE user_id = $1
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId]);
-			client.release();
+			const res = await this.pool.query(sql, [userId]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not get conversation stats: ${error}`);
@@ -215,9 +201,7 @@ class AIConversationStore {
         LIMIT $1 OFFSET $2
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [limit, offset]);
-			client.release();
+			const res = await this.pool.query(sql, [limit, offset]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not get all conversations: ${error}`);
@@ -241,9 +225,7 @@ class AIConversationStore {
         FROM ai_conversation_history
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql);
-			client.release();
+			const res = await this.pool.query(sql);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not get conversation analytics: ${error}`);
@@ -270,9 +252,7 @@ class AIConversationStore {
         LIMIT $1
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [limit]);
-			client.release();
+			const res = await this.pool.query(sql, [limit]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not get most active users: ${error}`);
@@ -293,9 +273,7 @@ class AIConversationStore {
         )
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [daysOld]);
-			client.release();
+			const res = await this.pool.query(sql, [daysOld]);
 			return res.rowCount;
 		} catch (error) {
 			throw new Error(`Could not clean old conversations: ${error}`);
@@ -317,9 +295,7 @@ class AIConversationStore {
 				WHERE user_id = $1 AND is_viewed = FALSE
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId]);
-			client.release();
+			const res = await this.pool.query(sql, [userId]);
 			return parseInt(res.rows[0].unread_count) || 0;
 		} catch (error) {
 			throw new Error(`Could not get unread conversation count: ${error}`);
@@ -337,9 +313,7 @@ class AIConversationStore {
 				WHERE user_id = $1 AND is_read = FALSE
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId]);
-			client.release();
+			const res = await this.pool.query(sql, [userId]);
 			return parseInt(res.rows[0].unread_count) || 0;
 		} catch (error) {
 			throw new Error(`Could not get unread notes count: ${error}`);
@@ -357,9 +331,7 @@ class AIConversationStore {
 				WHERE user_id = $1 AND id = ANY($2::int[])
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId, conversationIds]);
-			client.release();
+			const res = await this.pool.query(sql, [userId, conversationIds]);
 			return res.rowCount;
 		} catch (error) {
 			throw new Error(`Could not mark conversations as viewed: ${error}`);
@@ -377,9 +349,7 @@ class AIConversationStore {
 				WHERE user_id = $1 AND is_viewed = FALSE
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId]);
-			client.release();
+			const res = await this.pool.query(sql, [userId]);
 			return res.rowCount;
 		} catch (error) {
 			throw new Error(`Could not mark all conversations as viewed: ${error}`);
@@ -397,9 +367,7 @@ class AIConversationStore {
 				WHERE user_id = $1 AND id = ANY($2::int[])
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId, noteIds]);
-			client.release();
+			const res = await this.pool.query(sql, [userId, noteIds]);
 			return res.rowCount;
 		} catch (error) {
 			throw new Error(`Could not mark notes as read: ${error}`);
@@ -417,9 +385,7 @@ class AIConversationStore {
 				WHERE user_id = $1 AND is_read = FALSE
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId]);
-			client.release();
+			const res = await this.pool.query(sql, [userId]);
 			return res.rowCount;
 		} catch (error) {
 			throw new Error(`Could not mark all notes as read: ${error}`);
@@ -452,9 +418,7 @@ class AIConversationStore {
 				LIMIT $2 OFFSET $3
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId, limit, offset]);
-			client.release();
+			const res = await this.pool.query(sql, [userId, limit, offset]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not get user conversations with badges: ${error}`);

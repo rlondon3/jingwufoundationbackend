@@ -161,8 +161,7 @@ The Jing Wu Method Team${sessionRef}
 					const bookingsStore = new BookingsStore(delayedPool);
 
 					// Find the most recent written guidance booking for this user that is still scheduled
-					const delayedClient = await delayedPool.connect();
-					const bookingQuery = await delayedClient.query(
+					const bookingQuery = await delayedPool.query(
 						`
 						SELECT id FROM bookings 
 						WHERE user_id = $1 
@@ -179,7 +178,6 @@ The Jing Wu Method Team${sessionRef}
 						await bookingsStore.updateBookingStatus(bookingId, 'completed');
 					} else {
 					}
-					delayedClient.release();
 				} catch (bookingError) {
 					console.error(
 						`Error updating booking status for user ${userId}:`,

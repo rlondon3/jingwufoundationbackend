@@ -24,8 +24,7 @@ class StudentNotesStore {
         VALUES ($1, $2, $3, $4, $5) RETURNING *
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [
+			const res = await this.pool.query(sql, [
 				note.user_id,
 				note.ai_conversation_id,
 				note.course_id,
@@ -33,7 +32,6 @@ class StudentNotesStore {
 				note.note_text,
 			]);
 
-			client.release();
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not create note: ${error}`);
@@ -59,9 +57,7 @@ class StudentNotesStore {
         LIMIT $2 OFFSET $3
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId, limit, offset]);
-			client.release();
+			const res = await this.pool.query(sql, [userId, limit, offset]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not get user notes: ${error}`);
@@ -87,9 +83,7 @@ class StudentNotesStore {
         LIMIT $3
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId, courseId, limit]);
-			client.release();
+			const res = await this.pool.query(sql, [userId, courseId, limit]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not get notes by course: ${error}`);
@@ -114,9 +108,7 @@ class StudentNotesStore {
         WHERE sn.id = $1 AND sn.user_id = $2
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [noteId, userId]);
-			client.release();
+			const res = await this.pool.query(sql, [noteId, userId]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not get note: ${error}`);
@@ -135,15 +127,13 @@ class StudentNotesStore {
         RETURNING *
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [
+			const res = await this.pool.query(sql, [
 				note.title,
 				note.note_text,
 				noteId,
 				userId,
 			]);
 
-			client.release();
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not update note: ${error}`);
@@ -158,9 +148,7 @@ class StudentNotesStore {
 			const sql =
 				'DELETE FROM student_notes WHERE id = $1 AND user_id = $2 RETURNING *';
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [noteId, userId]);
-			client.release();
+			const res = await this.pool.query(sql, [noteId, userId]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not delete note: ${error}`);
@@ -187,9 +175,7 @@ class StudentNotesStore {
         LIMIT $3
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId, `%${searchTerm}%`, limit]);
-			client.release();
+			const res = await this.pool.query(sql, [userId, `%${searchTerm}%`, limit]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not search notes: ${error}`);
@@ -211,9 +197,7 @@ class StudentNotesStore {
         ORDER BY sn.created_at DESC
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId, conversationId]);
-			client.release();
+			const res = await this.pool.query(sql, [userId, conversationId]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not get notes by conversation: ${error}`);
@@ -235,9 +219,7 @@ class StudentNotesStore {
         WHERE user_id = $1
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId]);
-			client.release();
+			const res = await this.pool.query(sql, [userId]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not get notes stats: ${error}`);
@@ -266,9 +248,7 @@ class StudentNotesStore {
         LIMIT $1 OFFSET $2
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [limit, offset]);
-			client.release();
+			const res = await this.pool.query(sql, [limit, offset]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not get all notes: ${error}`);
@@ -291,9 +271,7 @@ class StudentNotesStore {
         FROM student_notes
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql);
-			client.release();
+			const res = await this.pool.query(sql);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not get notes analytics: ${error}`);
@@ -320,9 +298,7 @@ class StudentNotesStore {
         LIMIT $1
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [limit]);
-			client.release();
+			const res = await this.pool.query(sql, [limit]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not get most active note users: ${error}`);

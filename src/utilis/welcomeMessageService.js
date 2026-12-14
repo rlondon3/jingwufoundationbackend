@@ -52,9 +52,7 @@ class WelcomeMessageService {
     async getInstructor() {
         try {
             const sql = 'SELECT id, name FROM users WHERE is_admin = true ORDER BY created_at ASC LIMIT 1';
-            const client = await this.pool.connect();
-            const res = await client.query(sql);
-            client.release();
+            const res = await this.pool.query(sql);
             
             return res.rows.length > 0 ? res.rows[0] : null;
         } catch (error) {
@@ -75,9 +73,7 @@ class WelcomeMessageService {
                 ORDER BY created_at DESC 
                 LIMIT 1
             `;
-            const client = await this.pool.connect();
-            const res = await client.query(sql);
-            client.release();
+            const res = await this.pool.query(sql);
             
             return res.rows.length > 0 ? res.rows[0] : null;
         } catch (error) {

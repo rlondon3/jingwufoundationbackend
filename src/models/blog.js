@@ -93,9 +93,7 @@ class BlogStore {
 				params.push(filters.limit);
 			}
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, params);
-			client.release();
+			const res = await this.pool.query(sql, params);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Can't retrieve blog posts: ${error}`);
@@ -129,9 +127,7 @@ class BlogStore {
 				WHERE bp.id = $1
 				GROUP BY bp.id
 			`;
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [id]);
-			client.release();
+			const res = await this.pool.query(sql, [id]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Can't find blog post: ${error}`);
@@ -155,9 +151,7 @@ class BlogStore {
 				WHERE bp.slug = $1 AND bp.status = 'published'
 				GROUP BY bp.id
 			`;
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [slug]);
-			client.release();
+			const res = await this.pool.query(sql, [slug]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Can't find blog post by slug: ${error}`);
@@ -236,9 +230,7 @@ class BlogStore {
 
 			if (excludeId) params.push(excludeId);
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, params);
-			client.release();
+			const res = await this.pool.query(sql, params);
 			return parseInt(res.rows[0].count) > 0;
 		} catch (error) {
 			throw new Error(`Can't check slug existence: ${error}`);
@@ -494,9 +486,7 @@ class BlogStore {
 				GROUP BY tag_name
 				ORDER BY post_count DESC, tag_name ASC
 			`;
-			const client = await this.pool.connect();
-			const res = await client.query(sql);
-			client.release();
+			const res = await this.pool.query(sql);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Can't retrieve tags: ${error}`);

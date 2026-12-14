@@ -54,9 +54,7 @@ const getUserSubscriptions = async (req, res) => {
       ORDER BY s.created_at DESC
     `;
     
-    const client = await req.app.locals.pool.connect();
-    const result = await client.query(sql, [userId]);
-    client.release();
+    const result = await req.app.locals.pool.query(sql, [userId]);
     
     res.json({ subscriptions: result.rows });
   } catch (error) {
@@ -81,11 +79,9 @@ const getSubscriptionByBookingId = async (req, res) => {
       WHERE id = $1 AND user_id = $2
     `;
     
-    const client = await req.app.locals.pool.connect();
-    const bookingResult = await client.query(bookingSql, [bookingId, userId]);
+    const bookingResult = await req.app.locals.pool.query(bookingSql, [bookingId, userId]);
     
     if (bookingResult.rows.length === 0) {
-      client.release();
       return res.status(404).json({ error: 'Booking not found' });
     }
     
@@ -93,7 +89,6 @@ const getSubscriptionByBookingId = async (req, res) => {
     
     // Only intensive mentorship bookings have subscriptions
     if (booking.appointment_type !== 'intensive_mentorship') {
-      client.release();
       return res.json({ subscription: null });
     }
     
@@ -119,8 +114,7 @@ const getSubscriptionByBookingId = async (req, res) => {
       LIMIT 1
     `;
     
-    const subscriptionResult = await client.query(subscriptionSql, [userId, booking.start_time]);
-    client.release();
+    const subscriptionResult = await req.app.locals.pool.query(subscriptionSql, [userId, booking.start_time]);
     
     const subscription = subscriptionResult.rows[0] || null;
     res.json({ subscription });
@@ -396,7 +390,6 @@ const cleanupOrphanedSubscriptions = async (req, res) => {
       cleanupResults.total_cleaned = cleanupResults.stripe_orphaned + cleanupResults.paypal_orphaned;
 
       await client.query('COMMIT');
-      client.release();
 
       res.json({
         success: true,
@@ -405,9 +398,10 @@ const cleanupOrphanedSubscriptions = async (req, res) => {
       });
       
     } catch (error) {
-      await client.query('ROLLBACK');
-      client.release();
+      if (client) await client.query('ROLLBACK').catch(() => {});
       throw error;
+    } finally {
+    	client?.release();
     }
   } catch (error) {
     console.error('Error cleaning up orphaned subscriptions:', error);
@@ -449,9 +443,7 @@ const getAllSubscriptionsAdmin = async (req, res) => {
       ORDER BY s.created_at DESC
     `;
     
-    const client = await req.app.locals.pool.connect();
-    const result = await client.query(sql);
-    client.release();
+    const result = await req.app.locals.pool.query(sql);
     
     res.json({ subscriptions: result.rows });
   } catch (error) {
@@ -483,8 +475,7 @@ const deleteSubscriptionAdmin = async (req, res) => {
       const subscriptionResult = await client.query(getSubscriptionSql, [subscriptionId]);
       
       if (subscriptionResult.rows.length === 0) {
-        await client.query('ROLLBACK');
-        client.release();
+        if (client) await client.query('ROLLBACK').catch(() => {});
         return res.status(404).json({ error: 'Subscription not found' });
       }
       
@@ -597,7 +588,6 @@ const deleteSubscriptionAdmin = async (req, res) => {
       const deleteResult = await client.query(deleteSql, [subscriptionId]);
       
       await client.query('COMMIT');
-      client.release();
       
       res.json({ 
         success: true, 
@@ -605,9 +595,10 @@ const deleteSubscriptionAdmin = async (req, res) => {
         deleted_subscription: deleteResult.rows[0]
       });
     } catch (error) {
-      await client.query('ROLLBACK');
-      client.release();
+      if (client) await client.query('ROLLBACK').catch(() => {});
       throw error;
+    } finally {
+    	client?.release();
     }
   } catch (error) {
     console.error('Error deleting subscription:', error);

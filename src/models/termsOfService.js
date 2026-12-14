@@ -21,9 +21,7 @@ class TermsOfServiceStore {
 				LEFT JOIN users u ON tos.user_id = u.id
 				ORDER BY tos.accepted_at DESC
 			`;
-			const client = await this.pool.connect();
-			const res = await client.query(sql);
-			client.release();
+			const res = await this.pool.query(sql);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Can't retrieve terms of service records: ${error}`);
@@ -41,9 +39,7 @@ class TermsOfServiceStore {
 				ORDER BY accepted_at DESC 
 				LIMIT 1
 			`;
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId]);
-			client.release();
+			const res = await this.pool.query(sql, [userId]);
 			return res.rows[0] || null;
 		} catch (error) {
 			throw new Error(`Can't find terms of service record: ${error}`);
@@ -63,9 +59,7 @@ class TermsOfServiceStore {
 				ORDER BY accepted_at DESC 
 				LIMIT 1
 			`;
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId, currentVersion]);
-			client.release();
+			const res = await this.pool.query(sql, [userId, currentVersion]);
 			return res.rows.length > 0;
 		} catch (error) {
 			throw new Error(`Can't check terms acceptance: ${error}`);
@@ -99,15 +93,13 @@ class TermsOfServiceStore {
 				RETURNING *
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [
+			const res = await this.pool.query(sql, [
 				userId,
 				true,
 				version,
 				ipAddress,
 				userAgent,
 			]);
-			client.release();
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not accept terms of service: ${error}`);
@@ -129,9 +121,7 @@ class TermsOfServiceStore {
 				RETURNING *
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId, reason]);
-			client.release();
+			const res = await this.pool.query(sql, [userId, reason]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not revoke terms of service: ${error}`);
@@ -158,9 +148,7 @@ class TermsOfServiceStore {
 				ORDER BY u.created_at DESC
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [currentVersion]);
-			client.release();
+			const res = await this.pool.query(sql, [currentVersion]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not get users without current terms: ${error}`);
@@ -186,9 +174,7 @@ class TermsOfServiceStore {
 					AND tos.version = $1
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [version]);
-			client.release();
+			const res = await this.pool.query(sql, [version]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not get acceptance statistics: ${error}`);
@@ -201,9 +187,7 @@ class TermsOfServiceStore {
 	async delete(id) {
 		try {
 			const sql = 'DELETE FROM terms_of_service WHERE id = $1 RETURNING *';
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [id]);
-			client.release();
+			const res = await this.pool.query(sql, [id]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not delete terms of service record: ${error}`);

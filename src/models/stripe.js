@@ -15,9 +15,7 @@ class StripeCustomerStore {
         VALUES ($1, $2, NOW(), NOW())
         RETURNING *
       `;
-			const client = await this.pool.connect();
-			const result = await client.query(query, [userId, customerId]);
-			client.release();
+			const result = await this.pool.query(query, [userId, customerId]);
 			return result.rows[0];
 		} catch (error) {
 			throw new Error(`Could not create stripe customer: ${error}`);
@@ -30,9 +28,7 @@ class StripeCustomerStore {
         SELECT * FROM stripe_customers
         WHERE user_id = $1 AND deleted_at IS NULL
       `;
-			const client = await this.pool.connect();
-			const result = await client.query(query, [userId]);
-			client.release();
+			const result = await this.pool.query(query, [userId]);
 			return result.rows[0];
 		} catch (error) {
 			throw new Error(`Could not find stripe customer by user ID: ${error}`);
@@ -45,9 +41,7 @@ class StripeCustomerStore {
         SELECT * FROM stripe_customers
         WHERE customer_id = $1 AND deleted_at IS NULL
       `;
-			const client = await this.pool.connect();
-			const result = await client.query(query, [customerId]);
-			client.release();
+			const result = await this.pool.query(query, [customerId]);
 			return result.rows[0];
 		} catch (error) {
 			throw new Error(
@@ -66,7 +60,6 @@ class StripeSubscriptionStore {
 	}
 
 	async upsert(subscriptionData) {
-		let client;
 		try {
 			const {
 				customerId,
@@ -101,8 +94,7 @@ class StripeSubscriptionStore {
         RETURNING *
       `;
 
-			client = await this.pool.connect();
-			const result = await client.query(query, [
+			const result = await this.pool.query(query, [
 				customerId,
 				subscriptionId,
 				priceId,
@@ -114,12 +106,8 @@ class StripeSubscriptionStore {
 				status,
 			]);
 			
-			client.release();
 			return result.rows[0];
 		} catch (error) {
-			if (client) {
-				client.release();
-			}
 			throw new Error(`Could not upsert stripe subscription: ${error}`);
 		}
 	}
@@ -130,9 +118,7 @@ class StripeSubscriptionStore {
         SELECT * FROM stripe_subscriptions
         WHERE customer_id = $1 AND deleted_at IS NULL
       `;
-			const client = await this.pool.connect();
-			const result = await client.query(query, [customerId]);
-			client.release();
+			const result = await this.pool.query(query, [customerId]);
 			return result.rows[0];
 		} catch (error) {
 			throw new Error(`Could not find stripe subscription: ${error}`);
@@ -145,9 +131,7 @@ class StripeSubscriptionStore {
         SELECT * FROM stripe_subscriptions
         WHERE subscription_id = $1 AND deleted_at IS NULL
       `;
-			const client = await this.pool.connect();
-			const result = await client.query(query, [subscriptionId]);
-			client.release();
+			const result = await this.pool.query(query, [subscriptionId]);
 			return result.rows[0];
 		} catch (error) {
 			throw new Error(`Could not find stripe subscription by ID: ${error}`);
@@ -189,8 +173,7 @@ class StripeOrderStore {
         RETURNING *
       `;
 
-			const client = await this.pool.connect();
-			const result = await client.query(query, [
+			const result = await this.pool.query(query, [
 				checkoutSessionId,
 				paymentIntentId,
 				customerId,
@@ -203,7 +186,6 @@ class StripeOrderStore {
 				buyerEmail,
 				newsletterOptIn,
 			]);
-			client.release();
 			return result.rows[0];
 		} catch (error) {
 			throw new Error(`Could not create stripe order: ${error}`);
@@ -217,9 +199,7 @@ class StripeOrderStore {
         WHERE customer_id = $1 AND deleted_at IS NULL
         ORDER BY created_at DESC
       `;
-			const client = await this.pool.connect();
-			const result = await client.query(query, [customerId]);
-			client.release();
+			const result = await this.pool.query(query, [customerId]);
 			return result.rows;
 		} catch (error) {
 			throw new Error(`Could not find stripe orders: ${error}`);
@@ -232,9 +212,7 @@ class StripeOrderStore {
         SELECT * FROM stripe_orders
         WHERE checkout_session_id = $1 AND deleted_at IS NULL
       `;
-			const client = await this.pool.connect();
-			const result = await client.query(query, [checkoutSessionId]);
-			client.release();
+			const result = await this.pool.query(query, [checkoutSessionId]);
 			return result.rows[0];
 		} catch (error) {
 			throw new Error(
@@ -249,9 +227,7 @@ class StripeOrderStore {
         SELECT * FROM stripe_orders
         WHERE payment_intent_id = $1 AND deleted_at IS NULL
       `;
-			const client = await this.pool.connect();
-			const result = await client.query(query, [paymentIntentId]);
-			client.release();
+			const result = await this.pool.query(query, [paymentIntentId]);
 			return result.rows[0];
 		} catch (error) {
 			throw new Error(
@@ -276,8 +252,7 @@ class StripeOrderStore {
 				WHERE checkout_session_id = $1 AND deleted_at IS NULL
 				RETURNING *
 			`;
-			const client = await this.pool.connect();
-			const result = await client.query(query, [
+			const result = await this.pool.query(query, [
 				checkoutSessionId,
 				paymentIntentId,
 				paymentStatus,
@@ -285,7 +260,6 @@ class StripeOrderStore {
 				amountSubtotal === undefined ? null : amountSubtotal,
 				amountTotal === undefined ? null : amountTotal,
 			]);
-			client.release();
 			return result.rows[0];
 		} catch (error) {
 			throw new Error(`Could not update stripe order payment status: ${error}`);

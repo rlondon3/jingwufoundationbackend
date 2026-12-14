@@ -15,9 +15,7 @@ class PayPalCustomerStore {
         VALUES ($1, $2, $3, NOW(), NOW())
         RETURNING *
       `;
-			const client = await this.pool.connect();
-			const result = await client.query(query, [userId, payerId, email]);
-			client.release();
+			const result = await this.pool.query(query, [userId, payerId, email]);
 			return result.rows[0];
 		} catch (error) {
 			throw new Error(`Could not create paypal customer: ${error}`);
@@ -30,9 +28,7 @@ class PayPalCustomerStore {
         SELECT * FROM paypal_customers
         WHERE user_id = $1 AND deleted_at IS NULL
       `;
-			const client = await this.pool.connect();
-			const result = await client.query(query, [userId]);
-			client.release();
+			const result = await this.pool.query(query, [userId]);
 			return result.rows[0];
 		} catch (error) {
 			throw new Error(`Could not find paypal customer by user ID: ${error}`);
@@ -45,9 +41,7 @@ class PayPalCustomerStore {
         SELECT * FROM paypal_customers
         WHERE payer_id = $1 AND deleted_at IS NULL
       `;
-			const client = await this.pool.connect();
-			const result = await client.query(query, [payerId]);
-			client.release();
+			const result = await this.pool.query(query, [payerId]);
 			return result.rows[0];
 		} catch (error) {
 			throw new Error(
@@ -66,7 +60,6 @@ class PayPalSubscriptionStore {
 	}
 
 	async upsert(subscriptionData) {
-		let client;
 		try {
 			const {
 				payerId,
@@ -97,8 +90,7 @@ class PayPalSubscriptionStore {
         RETURNING *
       `;
 
-			client = await this.pool.connect();
-			const result = await client.query(query, [
+			const result = await this.pool.query(query, [
 				payerId,
 				subscriptionId,
 				planId,
@@ -108,12 +100,8 @@ class PayPalSubscriptionStore {
 				subscriptionStatus,
 			]);
 			
-			client.release();
 			return result.rows[0];
 		} catch (error) {
-			if (client) {
-				client.release();
-			}
 			throw new Error(`Could not upsert paypal subscription: ${error}`);
 		}
 	}
@@ -124,9 +112,7 @@ class PayPalSubscriptionStore {
         SELECT * FROM paypal_subscriptions
         WHERE payer_id = $1 AND deleted_at IS NULL
       `;
-			const client = await this.pool.connect();
-			const result = await client.query(query, [payerId]);
-			client.release();
+			const result = await this.pool.query(query, [payerId]);
 			return result.rows[0];
 		} catch (error) {
 			throw new Error(`Could not find paypal subscription: ${error}`);
@@ -139,9 +125,7 @@ class PayPalSubscriptionStore {
         SELECT * FROM paypal_subscriptions
         WHERE subscription_id = $1 AND deleted_at IS NULL
       `;
-			const client = await this.pool.connect();
-			const result = await client.query(query, [subscriptionId]);
-			client.release();
+			const result = await this.pool.query(query, [subscriptionId]);
 			return result.rows[0];
 		} catch (error) {
 			throw new Error(`Could not find paypal subscription by ID: ${error}`);
@@ -182,8 +166,7 @@ class PayPalOrderStore {
         RETURNING *
       `;
 
-			const client = await this.pool.connect();
-			const result = await client.query(query, [
+			const result = await this.pool.query(query, [
 				paypalOrderId,
 				payerId,
 				amountValue,
@@ -195,7 +178,6 @@ class PayPalOrderStore {
 				buyerEmail,
 				newsletterOptIn,
 			]);
-			client.release();
 			return result.rows[0];
 		} catch (error) {
 			throw new Error(`Could not create paypal order: ${error}`);
@@ -209,9 +191,7 @@ class PayPalOrderStore {
         WHERE payer_id = $1 AND deleted_at IS NULL
         ORDER BY created_at DESC
       `;
-			const client = await this.pool.connect();
-			const result = await client.query(query, [payerId]);
-			client.release();
+			const result = await this.pool.query(query, [payerId]);
 			return result.rows;
 		} catch (error) {
 			throw new Error(`Could not find paypal orders: ${error}`);
@@ -224,9 +204,7 @@ class PayPalOrderStore {
         SELECT * FROM paypal_orders
         WHERE paypal_order_id = $1 AND deleted_at IS NULL
       `;
-			const client = await this.pool.connect();
-			const result = await client.query(query, [paypalOrderId]);
-			client.release();
+			const result = await this.pool.query(query, [paypalOrderId]);
 			return result.rows[0];
 		} catch (error) {
 			throw new Error(
@@ -241,9 +219,7 @@ class PayPalOrderStore {
         SELECT * FROM paypal_orders
         WHERE capture_id = $1 AND deleted_at IS NULL
       `;
-			const client = await this.pool.connect();
-			const result = await client.query(query, [captureId]);
-			client.release();
+			const result = await this.pool.query(query, [captureId]);
 			return result.rows[0];
 		} catch (error) {
 			throw new Error(
@@ -264,9 +240,7 @@ class PayPalOrderStore {
 				WHERE paypal_order_id = $1 AND deleted_at IS NULL
 				RETURNING *
 			`;
-			const client = await this.pool.connect();
-			const result = await client.query(query, [paypalOrderId, captureId, paymentStatus, status, amountValue, amountCurrency]);
-			client.release();
+			const result = await this.pool.query(query, [paypalOrderId, captureId, paymentStatus, status, amountValue, amountCurrency]);
 			return result.rows[0];
 		} catch (error) {
 			throw new Error(`Could not update paypal order payment status: ${error}`);

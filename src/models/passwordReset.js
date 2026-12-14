@@ -11,15 +11,12 @@ class PasswordResetStore {
 	}
 
 	async createResetRequest(email, securityAnswers) {
-		let client;
 		try {
 			// First verify user exists
 			const userSql = 'SELECT * FROM users WHERE email = $1';
-			client = await this.pool.connect();
-			const userRes = await client.query(userSql, [email]);
+			const userRes = await this.pool.query(userSql, [email]);
 
 			if (userRes.rows.length === 0) {
-				client.release();
 				return { success: false, message: 'User not found' };
 			}
 
@@ -27,7 +24,6 @@ class PasswordResetStore {
 
 			// Check if user account is active
 			if (user.is_active === false) {
-				client.release();
 				return { success: false, message: 'Account is deactivated. Please contact support.' };
 			}
 
@@ -35,7 +31,6 @@ class PasswordResetStore {
 			const isValid = this.verifySecurityAnswers(user, securityAnswers);
 
 			if (!isValid) {
-				client.release();
 				return { success: false, message: 'Security verification failed' };
 			}
 
@@ -62,14 +57,13 @@ class PasswordResetStore {
 			// Temp password expires in 30 minutes
 			const expiresAt = new Date(Date.now() + 30 * 60 * 1000);
 
-			const resetRes = await client.query(resetSql, [
+			const resetRes = await this.pool.query(resetSql, [
 				user.id,
 				hashedTempPassword,
 				expiresAt,
 				false,
 			]);
 
-			client.release();
 
 			return {
 				success: true,
@@ -83,15 +77,11 @@ class PasswordResetStore {
 				expiresAt: expiresAt,
 			};
 		} catch (error) {
-			if (client) {
-				client.release();
-			}
 			throw new Error(`Could not create reset request: ${error}`);
 		}
 	}
 
 	async authenticateWithTempPassword(username, tempPassword) {
-		let client;
 		try {
 			const sql = `
 				SELECT 
@@ -104,11 +94,9 @@ class PasswordResetStore {
 				WHERE u.username = $1 AND u.is_active = true AND prr.is_used = false AND prr.expires_at > CURRENT_TIMESTAMP
 			`;
 
-			client = await this.pool.connect();
-			const res = await client.query(sql, [username]);
+			const res = await this.pool.query(sql, [username]);
 
 			if (res.rows.length === 0) {
-				client.release();
 				return null;
 			}
 
@@ -121,16 +109,14 @@ class PasswordResetStore {
 			);
 
 			if (!isValidTemp) {
-				client.release();
 				return null;
 			}
 
 			// Mark temp password as used
 			const updateSql =
 				'UPDATE password_reset_requests SET is_used = true WHERE user_id = $1';
-			await client.query(updateSql, [user.id]);
+			await this.pool.query(updateSql, [user.id]);
 
-			client.release();
 
 			return {
 				id: user.id,
@@ -141,22 +127,17 @@ class PasswordResetStore {
 				requiresPasswordChange: true,
 			};
 		} catch (error) {
-			if (client) {
-				client.release();
-			}
 			throw new Error(`Could not authenticate with temp password: ${error}`);
 		}
 	}
 
 	async setNewPassword(userId, newPassword) {
-		let client;
 		try {
 			const hash = bcrypt.hashSync(
 				newPassword + `${PEPPER}`,
 				parseInt(`${SALT_ROUNDS}`)
 			);
 
-			client = await this.pool.connect();
 
 			// Update user password
 			const updateUserSql = `
@@ -167,58 +148,42 @@ class PasswordResetStore {
 				RETURNING id, name, email, username, is_admin
 			`;
 
-			const userRes = await client.query(updateUserSql, [hash, userId]);
+			const userRes = await this.pool.query(updateUserSql, [hash, userId]);
 
 			// Clean up any existing reset requests for this user
 			const cleanupSql =
 				'DELETE FROM password_reset_requests WHERE user_id = $1';
-			await client.query(cleanupSql, [userId]);
+			await this.pool.query(cleanupSql, [userId]);
 
-			client.release();
 
 			return userRes.rows[0];
 		} catch (error) {
-			if (client) {
-				client.release();
-			}
 			throw new Error(`Could not set new password: ${error}`);
 		}
 	}
 
 	async cleanupExpiredRequests() {
-		let client;
 		try {
 			const sql =
 				'DELETE FROM password_reset_requests WHERE expires_at < CURRENT_TIMESTAMP OR is_used = true';
-			client = await this.pool.connect();
-			const res = await client.query(sql);
-			client.release();
+			const res = await this.pool.query(sql);
 			return res.rowCount;
 		} catch (error) {
-			if (client) {
-				client.release();
-			}
 			throw new Error(`Could not cleanup expired requests: ${error}`);
 		}
 	}
 
 	async getResetRequest(userId) {
-		let client;
 		try {
 			const sql = `
 				SELECT * FROM password_reset_requests 
 				WHERE user_id = $1 AND is_used = false AND expires_at > CURRENT_TIMESTAMP
 			`;
 
-			client = await this.pool.connect();
-			const res = await client.query(sql, [userId]);
-			client.release();
+			const res = await this.pool.query(sql, [userId]);
 
 			return res.rows[0] || null;
 		} catch (error) {
-			if (client) {
-				client.release();
-			}
 			throw new Error(`Could not get reset request: ${error}`);
 		}
 	}
@@ -251,12 +216,9 @@ class PasswordResetStore {
 	}
 
 	async getSecurityQuestions(email) {
-		let client;
 		try {
 			const sql = 'SELECT username, city, country, is_active FROM users WHERE email = $1';
-			client = await this.pool.connect();
-			const res = await client.query(sql, [email]);
-			client.release();
+			const res = await this.pool.query(sql, [email]);
 
 			if (res.rows.length === 0) {
 				// Return generic questions to avoid user enumeration
@@ -304,9 +266,6 @@ class PasswordResetStore {
 				found: true,
 			};
 		} catch (error) {
-			if (client) {
-				client.release();
-			}
 			throw new Error(`Could not get security questions: ${error}`);
 		}
 	}

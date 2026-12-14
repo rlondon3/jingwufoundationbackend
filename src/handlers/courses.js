@@ -347,9 +347,7 @@ const courses_route = (app) => {
 			JOIN modules m ON l.module_id = m.id 
 			WHERE l.id = $1
 		`;
-			const client = await req.app.locals.pool.connect();
-			const lessonResult = await client.query(lessonSql, [parseInt(lessonId)]);
-			client.release();
+			const lessonResult = await req.app.locals.pool.query(lessonSql, [parseInt(lessonId)]);
 			const courseId = lessonResult.rows[0]?.course_id;
 
 			if (courseId) {
@@ -615,9 +613,7 @@ const courses_route = (app) => {
 
 			// Get the current lesson first to check for content_url changes
 			const sql = 'SELECT * FROM lessons WHERE id = $1';
-			const client = await req.app.locals.pool.connect();
-			const lessonResult = await client.query(sql, [parseInt(req.params.id)]);
-			client.release();
+			const lessonResult = await req.app.locals.pool.query(sql, [parseInt(req.params.id)]);
 			const currentLesson = lessonResult.rows[0];
 
 			if (!currentLesson) {
@@ -679,9 +675,7 @@ const courses_route = (app) => {
 
 			// Get the lesson first to check for content
 			const sql = 'SELECT * FROM lessons WHERE id = $1';
-			const client = await req.app.locals.pool.connect();
-			const lessonResult = await client.query(sql, [parseInt(req.params.id)]);
-			client.release();
+			const lessonResult = await req.app.locals.pool.query(sql, [parseInt(req.params.id)]);
 			const lessonToDelete = lessonResult.rows[0];
 
 			if (!lessonToDelete) {
@@ -826,9 +820,7 @@ const courses_route = (app) => {
 				JOIN modules m ON l.module_id = m.id 
 				WHERE l.id = $1
 			`;
-			const client = await req.app.locals.pool.connect();
-			const lessonResult = await client.query(lessonSql, [parseInt(lessonId)]);
-			client.release();
+			const lessonResult = await req.app.locals.pool.query(lessonSql, [parseInt(lessonId)]);
 			const courseId = lessonResult.rows[0]?.course_id;
 
 			if (courseId) {

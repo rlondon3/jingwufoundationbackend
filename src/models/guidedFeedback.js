@@ -25,9 +25,7 @@ class GuidedFeedbackStore {
 				ORDER BY display_order ASC
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [courseId]);
-			client.release();
+			const res = await this.pool.query(sql, [courseId]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Can't retrieve course questions: ${error}`);
@@ -45,8 +43,7 @@ class GuidedFeedbackStore {
 				VALUES ($1, $2, $3, $4, $5, $6) RETURNING *
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [
+			const res = await this.pool.query(sql, [
 				questionData.course_id,
 				questionData.question_text,
 				questionData.question_type,
@@ -54,7 +51,6 @@ class GuidedFeedbackStore {
 				questionData.display_order,
 				questionData.version || 1,
 			]);
-			client.release();
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not create question: ${error}`);
@@ -109,14 +105,12 @@ class GuidedFeedbackStore {
 			]);
 
 			await client.query('COMMIT');
-			client.release();
 			return newRes.rows[0];
 		} catch (error) {
-			if (client) {
-				await client.query('ROLLBACK');
-				client.release();
-			}
+			if (client) await client.query('ROLLBACK').catch(() => {});
 			throw new Error(`Could not update question: ${error}`);
+		} finally {
+			client?.release();
 		}
 	}
 
@@ -131,9 +125,7 @@ class GuidedFeedbackStore {
 				WHERE id = $1 RETURNING *
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [questionId]);
-			client.release();
+			const res = await this.pool.query(sql, [questionId]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not delete question: ${error}`);
@@ -155,9 +147,7 @@ class GuidedFeedbackStore {
 				ORDER BY trigger_percentage ASC
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [courseId]);
-			client.release();
+			const res = await this.pool.query(sql, [courseId]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Can't retrieve course triggers: ${error}`);
@@ -175,13 +165,11 @@ class GuidedFeedbackStore {
 				VALUES ($1, $2, $3) RETURNING *
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [
+			const res = await this.pool.query(sql, [
 				triggerData.course_id,
 				triggerData.trigger_percentage,
 				triggerData.is_blocking || false,
 			]);
-			client.release();
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not create trigger: ${error}`);
@@ -199,13 +187,11 @@ class GuidedFeedbackStore {
 				WHERE id = $3 RETURNING *
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [
+			const res = await this.pool.query(sql, [
 				triggerData.trigger_percentage,
 				triggerData.is_blocking,
 				triggerId,
 			]);
-			client.release();
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not update trigger: ${error}`);
@@ -223,9 +209,7 @@ class GuidedFeedbackStore {
 				WHERE id = $1 RETURNING *
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [triggerId]);
-			client.release();
+			const res = await this.pool.query(sql, [triggerId]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not delete trigger: ${error}`);
@@ -253,9 +237,7 @@ class GuidedFeedbackStore {
 				LIMIT 1
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId, courseId, currentProgress]);
-			client.release();
+			const res = await this.pool.query(sql, [userId, courseId, currentProgress]);
 
 			if (res.rows.length > 0) {
 				const trigger = res.rows[0];
@@ -322,7 +304,6 @@ class GuidedFeedbackStore {
 			const questionsRes = await client.query(questionsSql, [courseId]);
 
 			await client.query('COMMIT');
-			client.release();
 
 			const result = {
 				review_id: review.id,
@@ -332,13 +313,14 @@ class GuidedFeedbackStore {
 		} catch (error) {
 			if (client) {
 				try {
-					await client.query('ROLLBACK');
-					client.release();
+					if (client) await client.query('ROLLBACK').catch(() => {});
 				} catch (rollbackError) {
 					// Rollback failed, but we'll still throw the original error
 				}
 			}
 			throw new Error(`Could not initiate guided feedback: ${error}`);
+		} finally {
+			client?.release();
 		}
 	}
 
@@ -404,14 +386,12 @@ class GuidedFeedbackStore {
 			}
 
 			await client.query('COMMIT');
-			client.release();
 			return true;
 		} catch (error) {
-			if (client) {
-				await client.query('ROLLBACK');
-				client.release();
-			}
+			if (client) await client.query('ROLLBACK').catch(() => {});
 			throw new Error(`Could not submit feedback responses: ${error}`);
+		} finally {
+			client?.release();
 		}
 	}
 
@@ -432,9 +412,7 @@ class GuidedFeedbackStore {
 				ORDER BY q.display_order ASC
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [reviewId]);
-			client.release();
+			const res = await this.pool.query(sql, [reviewId]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not get feedback responses: ${error}`);
@@ -457,9 +435,7 @@ class GuidedFeedbackStore {
 					AND t.trigger_percentage <= $3
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId, courseId, currentProgress]);
-			client.release();
+			const res = await this.pool.query(sql, [userId, courseId, currentProgress]);
 
 			// If any blocking trigger hasn't been completed, block progress
 			for (const trigger of res.rows) {
@@ -510,9 +486,7 @@ class GuidedFeedbackStore {
 				ORDER BY q.display_order ASC
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [courseId]);
-			client.release();
+			const res = await this.pool.query(sql, [courseId]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not get response analytics: ${error}`);

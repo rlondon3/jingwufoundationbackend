@@ -18,7 +18,6 @@ class ReviewStore {
 	 * Get all published reviews for a course
 	 */
 	async getCourseReviews(courseId) {
-		let client;
 		try {
 			const sql = `
         SELECT 
@@ -31,8 +30,7 @@ class ReviewStore {
         ORDER BY r.created_at DESC
       `;
 
-			client = await this.pool.connect();
-			const res = await client.query(sql, [courseId]);
+			const res = await this.pool.query(sql, [courseId]);
 			
 			// For each review, if it's a guided feedback review, fetch the feedback responses
 			const reviewsWithFeedback = await Promise.all(
@@ -50,19 +48,15 @@ class ReviewStore {
 							ORDER BY cfq.display_order ASC
 						`;
 						
-						const feedbackRes = await client.query(feedbackSql, [review.id]);
+						const feedbackRes = await this.pool.query(feedbackSql, [review.id]);
 						review.guided_feedback_responses = feedbackRes.rows;
 					}
 					return review;
 				})
 			);
 
-			client.release();
 			return reviewsWithFeedback;
 		} catch (error) {
-			if (client) {
-				client.release();
-			}
 			throw new Error(`Can't retrieve course reviews: ${error}`);
 		}
 	}
@@ -85,9 +79,7 @@ class ReviewStore {
         WHERE course_id = $1 AND is_published = true
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [courseId]);
-			client.release();
+			const res = await this.pool.query(sql, [courseId]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Can't retrieve course rating summary: ${error}`);
@@ -110,9 +102,7 @@ class ReviewStore {
         ORDER BY r.created_at DESC
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId]);
-			client.release();
+			const res = await this.pool.query(sql, [userId]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Can't retrieve user reviews: ${error}`);
@@ -129,8 +119,7 @@ class ReviewStore {
         VALUES ($1, $2, $3, $4, $5, $6) RETURNING *
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [
+			const res = await this.pool.query(sql, [
 				review.user_id,
 				review.course_id,
 				review.rating,
@@ -139,7 +128,6 @@ class ReviewStore {
 				review.is_published !== false, // Default to true unless explicitly false
 			]);
 
-			client.release();
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not create review: ${error}`);
@@ -157,15 +145,13 @@ class ReviewStore {
         WHERE id = $4 RETURNING *
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [
+			const res = await this.pool.query(sql, [
 				review.rating,
 				review.review_text,
 				review.is_published,
 				id,
 			]);
 
-			client.release();
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not update review: ${error}`);
@@ -178,9 +164,7 @@ class ReviewStore {
 	async deleteReview(id) {
 		try {
 			const sql = 'DELETE FROM reviews WHERE id = $1 RETURNING *';
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [id]);
-			client.release();
+			const res = await this.pool.query(sql, [id]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not delete review: ${error}`);
@@ -194,9 +178,7 @@ class ReviewStore {
 		try {
 			const sql =
 				'SELECT id FROM reviews WHERE user_id = $1 AND course_id = $2';
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId, courseId]);
-			client.release();
+			const res = await this.pool.query(sql, [userId, courseId]);
 			return res.rows.length > 0;
 		} catch (error) {
 			throw new Error(`Could not check if user has reviewed: ${error}`);
@@ -212,9 +194,7 @@ class ReviewStore {
         SELECT * FROM reviews 
         WHERE user_id = $1 AND course_id = $2
       `;
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId, courseId]);
-			client.release();
+			const res = await this.pool.query(sql, [userId, courseId]);
 			return res.rows[0] || null;
 		} catch (error) {
 			throw new Error(`Could not get user course review: ${error}`);
@@ -233,9 +213,7 @@ class ReviewStore {
         WHERE id = $1 RETURNING *
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [reviewId]);
-			client.release();
+			const res = await this.pool.query(sql, [reviewId]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not mark review as helpful: ${error}`);
@@ -270,9 +248,7 @@ class ReviewStore {
 
 			sql += ' ORDER BY cr.created_at DESC';
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, params);
-			client.release();
+			const res = await this.pool.query(sql, params);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Can't retrieve course requests: ${error}`);
@@ -294,9 +270,7 @@ class ReviewStore {
         ORDER BY cr.created_at DESC
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId]);
-			client.release();
+			const res = await this.pool.query(sql, [userId]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Can't retrieve user course requests: ${error}`);
@@ -314,8 +288,7 @@ class ReviewStore {
         VALUES ($1, $2, $3, $4, $5) RETURNING *
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [
+			const res = await this.pool.query(sql, [
 				request.user_id,
 				request.requested_course_title,
 				request.request_description || null,
@@ -323,7 +296,6 @@ class ReviewStore {
 				'pending',
 			]);
 
-			client.release();
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not create course request: ${error}`);
@@ -347,14 +319,12 @@ class ReviewStore {
         WHERE id = $4 RETURNING *
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [
+			const res = await this.pool.query(sql, [
 				status,
 				adminId,
 				adminNotes,
 				requestId,
 			]);
-			client.release();
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not update course request status: ${error}`);
@@ -367,9 +337,7 @@ class ReviewStore {
 	async deleteCourseRequest(id) {
 		try {
 			const sql = 'DELETE FROM course_requests WHERE id = $1 RETURNING *';
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [id]);
-			client.release();
+			const res = await this.pool.query(sql, [id]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not delete course request: ${error}`);
@@ -393,9 +361,7 @@ class ReviewStore {
         LIMIT $1
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [limit]);
-			client.release();
+			const res = await this.pool.query(sql, [limit]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Can't retrieve most requested courses: ${error}`);
@@ -410,7 +376,6 @@ class ReviewStore {
 	 * Get all reviews (admin view - includes unpublished)
 	 */
 	async getAllReviews() {
-		let client;
 		try {
 			const sql = `
         SELECT 
@@ -424,8 +389,7 @@ class ReviewStore {
         ORDER BY r.created_at DESC
       `;
 
-			client = await this.pool.connect();
-			const res = await client.query(sql);
+			const res = await this.pool.query(sql);
 			
 			// For each review, if it's a guided feedback review, fetch the feedback responses
 			const reviewsWithFeedback = await Promise.all(
@@ -443,19 +407,15 @@ class ReviewStore {
 							ORDER BY cfq.display_order ASC
 						`;
 						
-						const feedbackRes = await client.query(feedbackSql, [review.id]);
+						const feedbackRes = await this.pool.query(feedbackSql, [review.id]);
 						review.guided_feedback_responses = feedbackRes.rows;
 					}
 					return review;
 				})
 			);
 
-			client.release();
 			return reviewsWithFeedback;
 		} catch (error) {
-			if (client) {
-				client.release();
-			}
 			throw new Error(`Can't retrieve all reviews: ${error}`);
 		}
 	}
@@ -477,9 +437,7 @@ class ReviewStore {
           (SELECT COUNT(*) FROM course_requests WHERE request_status = 'completed') as completed_requests
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql);
-			client.release();
+			const res = await this.pool.query(sql);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Can't retrieve statistics: ${error}`);

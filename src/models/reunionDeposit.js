@@ -38,9 +38,8 @@ class ReunionDepositStore {
       RETURNING *
     `;
 
-		const client = await this.pool.connect();
 		try {
-			const result = await client.query(query, [
+			const result = await this.pool.query(query, [
 				studentName || null,
 				studentEmail,
 				studentPhone || null,
@@ -57,7 +56,6 @@ class ReunionDepositStore {
 		} catch (error) {
 			throw new Error(`Could not create reunion deposit: ${error}`);
 		} finally {
-			client.release();
 		}
 	}
 
@@ -79,9 +77,8 @@ class ReunionDepositStore {
       RETURNING *
     `;
 
-		const client = await this.pool.connect();
 		try {
-			const result = await client.query(query, [
+			const result = await this.pool.query(query, [
 				provider,
 				providerOrderId,
 				amountUsd === undefined ? null : amountUsd,
@@ -90,7 +87,6 @@ class ReunionDepositStore {
 		} catch (error) {
 			throw new Error(`Could not update reunion deposit: ${error}`);
 		} finally {
-			client.release();
 		}
 	}
 
@@ -103,14 +99,12 @@ class ReunionDepositStore {
       ORDER BY created_at DESC
     `;
 
-		const client = await this.pool.connect();
 		try {
-			const result = await client.query(query);
+			const result = await this.pool.query(query);
 			return result.rows;
 		} catch (error) {
 			throw new Error(`Could not get reunion deposits: ${error}`);
 		} finally {
-			client.release();
 		}
 	}
 }

@@ -93,11 +93,9 @@ app.locals.pool = pool;
 const testConnection = async () => {
 	try {
 		console.log('🔗 Testing database connection...');
-		const client = await pool.connect();
-		const result = await client.query('SELECT NOW()');
+		const result = await pool.query('SELECT NOW()');
 		console.log('✅ Database connected successfully');
 		console.log('🕒 Current time from DB:', result.rows[0].now);
-		client.release();
 	} catch (err) {
 		console.error('❌ Database connection error:', err.message);
 		console.error('❌ Full error:', err);

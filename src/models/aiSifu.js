@@ -28,9 +28,7 @@ class AISifuStore {
         WHERE user_id = $1 AND period_start = $2
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId, currentPeriod]);
-			client.release();
+			const res = await this.pool.query(sql, [userId, currentPeriod]);
 
 			if (res.rows.length === 0) {
 				// Create new usage record for this period
@@ -48,14 +46,12 @@ class AISifuStore {
 	 */
 	async canUserAsk(userId, courseId = null) {
 		try {
-			const client = await this.pool.connect();
 
 			// Get system settings
 			const settings = await this.getAiSifuSettings();
 			
 			// Check if AI Sifu is globally enabled
 			if (!settings.enabled) {
-				client.release();
 				return {
 					canAsk: false,
 					reason: 'ai_sifu_disabled',
@@ -65,10 +61,9 @@ class AISifuStore {
 
 			// Get user info and preferences
 			const userSql = 'SELECT is_admin FROM users WHERE id = $1';
-			const userRes = await client.query(userSql, [userId]);
+			const userRes = await this.pool.query(userSql, [userId]);
 
 			if (userRes.rows.length === 0) {
-				client.release();
 				throw new Error('User not found');
 			}
 
@@ -77,7 +72,6 @@ class AISifuStore {
 
 			// Check if user has AI Sifu enabled in their preferences
 			if (!userPrefs.ai_sifu_enabled) {
-				client.release();
 				return {
 					canAsk: false,
 					reason: 'user_disabled',
@@ -87,7 +81,6 @@ class AISifuStore {
 
 			// Admin has unlimited access
 			if (user.is_admin) {
-				client.release();
 				return { canAsk: true, reason: 'admin_unlimited' };
 			}
 
@@ -104,12 +97,11 @@ class AISifuStore {
 				AND current_period_end > NOW()
 				LIMIT 1
 			`;
-			const subRes = await client.query(subscriptionSql, [userId]);
+			const subRes = await this.pool.query(subscriptionSql, [userId]);
 			
 			if (subRes.rows.length > 0) {
 				// User has active AI Sifu subscription
 				if (usage.subscription_usage >= settings.subscriber_limit) {
-					client.release();
 					return {
 						canAsk: false,
 						reason: 'subscription_limit_reached',
@@ -118,7 +110,6 @@ class AISifuStore {
 						courseId
 					};
 				}
-				client.release();
 				return { canAsk: true, reason: 'subscription_access', courseId };
 			}
 
@@ -127,7 +118,6 @@ class AISifuStore {
 			console.log(`Checking global free access for user ${userId}: used=${globalUsage}, limit=${settings.global_free_limit}`);
 			if (globalUsage < settings.global_free_limit) {
 				console.log(`Granting global_free_access to user ${userId}`);
-				client.release();
 				return { 
 					canAsk: true, 
 					reason: 'global_free_access',
@@ -137,7 +127,6 @@ class AISifuStore {
 				};
 			}
 
-			client.release();
 			return {
 				canAsk: false,
 				reason: 'no_questions_remaining',
@@ -156,7 +145,6 @@ class AISifuStore {
 	async recordUsage(userId, costCents, courseId = null, accessReason = null) {
 		try {
 			const currentPeriod = this.getCurrentPeriod();
-			const client = await this.pool.connect();
 
 			// Debug logging to track usage recording
 			console.log(`Recording usage for user ${userId}: accessReason=${accessReason}, courseId=${courseId}, costCents=${costCents}`);
@@ -172,9 +160,8 @@ class AISifuStore {
 					RETURNING *
 				`;
 
-				const res = await client.query(sql, [costCents, userId, currentPeriod]);
+				const res = await this.pool.query(sql, [costCents, userId, currentPeriod]);
 				console.log(`Global free usage updated. New global_free_usage: ${res.rows[0]?.global_free_usage}`);
-				client.release();
 				return res.rows[0];
 
 			} else if (accessReason === 'subscription_access' || accessReason === 'admin_unlimited') {
@@ -186,14 +173,12 @@ class AISifuStore {
 					RETURNING *
 				`;
 
-				const res = await client.query(sql, [costCents, userId, currentPeriod]);
-				client.release();
+				const res = await this.pool.query(sql, [costCents, userId, currentPeriod]);
 				return res.rows[0];
 
 			} else {
 				// Unknown access reason - log error and don't increment any counter
 				console.error(`Unknown access reason: ${accessReason} for user ${userId}. Not recording usage.`);
-				client.release();
 				throw new Error(`Unknown access reason: ${accessReason}`);
 			}
 		} catch (error) {
@@ -217,9 +202,7 @@ class AISifuStore {
         WHERE question_hash = $1 AND expires_at > CURRENT_TIMESTAMP
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [questionHash]);
-			client.release();
+			const res = await this.pool.query(sql, [questionHash]);
 
 			if (res.rows.length > 0) {
 				// Increment usage count
@@ -253,14 +236,12 @@ class AISifuStore {
         RETURNING *
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [
+			const res = await this.pool.query(sql, [
 				questionHash,
 				questionText,
 				JSON.stringify(responseData),
 				expiresAt,
 			]);
-			client.release();
 
 			return res.rows[0];
 		} catch (error) {
@@ -276,9 +257,7 @@ class AISifuStore {
 			const sql =
 				'DELETE FROM ai_response_cache WHERE expires_at <= CURRENT_TIMESTAMP';
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql);
-			client.release();
+			const res = await this.pool.query(sql);
 
 			return res.rowCount;
 		} catch (error) {
@@ -309,8 +288,7 @@ class AISifuStore {
         RETURNING *
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [
+			const res = await this.pool.query(sql, [
 				userId,
 				questionText,
 				responseCached,
@@ -318,7 +296,6 @@ class AISifuStore {
 				responseTimeMs,
 				courseId,
 			]);
-			client.release();
 
 			return res.rows[0];
 		} catch (error) {
@@ -344,9 +321,7 @@ class AISifuStore {
         LIMIT $1
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [limit]);
-			client.release();
+			const res = await this.pool.query(sql, [limit]);
 
 			return res.rows;
 		} catch (error) {
@@ -371,9 +346,7 @@ class AISifuStore {
         WHERE created_at >= CURRENT_DATE - INTERVAL '30 days'
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql);
-			client.release();
+			const res = await this.pool.query(sql);
 
 			return res.rows[0];
 		} catch (error) {
@@ -396,9 +369,7 @@ class AISifuStore {
         RETURNING *
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId, periodStart]);
-			client.release();
+			const res = await this.pool.query(sql, [userId, periodStart]);
 
 			return res.rows[0];
 		} catch (error) {
@@ -441,9 +412,7 @@ class AISifuStore {
         WHERE question_hash = $1
       `;
 
-			const client = await this.pool.connect();
-			await client.query(sql, [questionHash]);
-			client.release();
+			await this.pool.query(sql, [questionHash]);
 		} catch (error) {
 			// Don't throw error for cache usage updates
 			console.error('Failed to increment cache usage:', error);
@@ -461,9 +430,7 @@ class AISifuStore {
 		try {
 			const sql = `SELECT setting_value FROM system_settings WHERE setting_key = $1`;
 			
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [key]);
-			client.release();
+			const res = await this.pool.query(sql, [key]);
 
 			if (res.rows.length > 0) {
 				const value = res.rows[0].setting_value;
@@ -497,9 +464,7 @@ class AISifuStore {
 				RETURNING *
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [key, String(value), description]);
-			client.release();
+			const res = await this.pool.query(sql, [key, String(value), description]);
 
 			return res.rows[0];
 		} catch (error) {
@@ -538,9 +503,7 @@ class AISifuStore {
 				SELECT * FROM user_preferences WHERE user_id = $1
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId]);
-			client.release();
+			const res = await this.pool.query(sql, [userId]);
 
 			if (res.rows.length > 0) {
 				return res.rows[0];
@@ -573,13 +536,11 @@ class AISifuStore {
 				RETURNING *
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [
+			const res = await this.pool.query(sql, [
 				userId,
 				preferences.ai_sifu_enabled !== undefined ? preferences.ai_sifu_enabled : true,
 				preferences.email_notifications !== undefined ? preferences.email_notifications : true
 			]);
-			client.release();
 
 			return res.rows[0];
 		} catch (error) {

@@ -13,15 +13,9 @@ class UserStore {
 	async index() {
 		try {
 			const sql = 'SELECT * FROM users;';
-			const client = await this.pool.connect();
-			const res = await client.query(sql);
-			client.release();
+			const res = await this.pool.query(sql);
 			return res.rows;
 		} catch (error) {
-			// Ensure client is released even if an error occurs
-			if (client) {
-				client.release();
-			}
 			throw new Error(`Can't retrieve users: ${error}`);
 		}
 	}
@@ -29,22 +23,15 @@ class UserStore {
 	async show(id) {
 		try {
 			const sql = 'SELECT * FROM users WHERE id=($1);';
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [id]);
-			client.release();
+			const res = await this.pool.query(sql, [id]);
 			return res.rows[0];
 		} catch (error) {
-			// Ensure client is released even if an error occurs
-			if (client) {
-				client.release();
-			}
 			throw new Error(`Can't find user: ${error}`);
 		}
 	}
 
 	async create(user) {
 		try {
-			const client = await this.pool.connect();
 			const sql = `
         INSERT INTO users (name, email, avatar, username, password, is_admin, city, country, martial_art, experience, current_courses) 
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING *
@@ -55,7 +42,7 @@ class UserStore {
 				parseInt(`${SALT_ROUNDS}`)
 			);
 
-			const res = await client.query(sql, [
+			const res = await this.pool.query(sql, [
 				user.name,
 				user.email,
 				user.avatar,
@@ -75,14 +62,13 @@ class UserStore {
         VALUES ($1, $2, $3, $4) RETURNING *
       `;
 
-			await client.query(privacySql, [
+			await this.pool.query(privacySql, [
 				res.rows[0].id,
 				user.privacy?.profile || 'public',
 				user.privacy?.progress || 'public',
 				user.privacy?.courses || 'public',
 			]);
 
-			client.release();
 			
 			// Send welcome message to new user (async, don't block registration)
 			const newUser = res.rows[0];
@@ -125,8 +111,7 @@ class UserStore {
 				? bcrypt.hashSync(user.password + `${PEPPER}`, parseInt(`${SALT_ROUNDS}`))
 				: null;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [
+			const res = await this.pool.query(sql, [
 				user.name,
 				user.email,
 				user.avatar,
@@ -152,7 +137,7 @@ class UserStore {
           WHERE user_id=($4)
         `;
 
-				await client.query(privacySql, [
+				await this.pool.query(privacySql, [
 					user.privacy.profile,
 					user.privacy.progress,
 					user.privacy.courses,
@@ -160,7 +145,6 @@ class UserStore {
 				]);
 			}
 
-			client.release();
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not update user: ${error}`);
@@ -170,9 +154,7 @@ class UserStore {
 	async delete(id) {
 		try {
 			const sql = 'DELETE FROM users WHERE id=($1) RETURNING *;';
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [id]);
-			client.release();
+			const res = await this.pool.query(sql, [id]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not delete user: ${error}`);
@@ -192,9 +174,7 @@ class UserStore {
         WHERE u.id = $1
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [id]);
-			client.release();
+			const res = await this.pool.query(sql, [id]);
 
 			if (res.rows.length === 0) {
 				return null;
@@ -223,9 +203,7 @@ class UserStore {
         ORDER BY start_date DESC
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId]);
-			client.release();
+			const res = await this.pool.query(sql, [userId]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not get user courses: ${error}`);
@@ -248,9 +226,7 @@ class UserStore {
 				ORDER BY enrollment_count DESC
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql);
-			client.release();
+			const res = await this.pool.query(sql);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not get course enrollment counts: ${error}`);
@@ -275,9 +251,7 @@ class UserStore {
 				ORDER BY uc.start_date DESC
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql);
-			client.release();
+			const res = await this.pool.query(sql);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not get all enrollments: ${error}`);
@@ -300,9 +274,7 @@ class UserStore {
 				WHERE uc.user_id = $1 AND uc.course_id = $2
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId, courseId]);
-			client.release();
+			const res = await this.pool.query(sql, [userId, courseId]);
 			return res.rows[0] || null;
 		} catch (error) {
 			throw new Error(`Could not get enrollment: ${error}`);
@@ -328,9 +300,7 @@ class UserStore {
         RETURNING *
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId, courseId, startDate, 0, true]);
-			client.release();
+			const res = await this.pool.query(sql, [userId, courseId, startDate, 0, true]);
 			if (!res.rows[0]) throw new Error('User is already enrolled in this course');
 			return res.rows[0];
 		} catch (error) {
@@ -345,9 +315,7 @@ class UserStore {
 				WHERE user_id = $1 AND course_id = $2 AND is_active = true
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId, courseId]);
-			client.release();
+			const res = await this.pool.query(sql, [userId, courseId]);
 			return parseInt(res.rows[0].count) > 0;
 		} catch (error) {
 			throw new Error(`Could not check enrollment: ${error}`);
@@ -371,9 +339,7 @@ class UserStore {
 				WHERE user_id = $1 AND course_id = $2
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId, courseId]);
-			client.release();
+			const res = await this.pool.query(sql, [userId, courseId]);
 			return parseInt(res.rows[0].count) > 0;
 		} catch (error) {
 			throw new Error(`Could not check enrollment: ${error}`);
@@ -389,9 +355,7 @@ class UserStore {
 				RETURNING *
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId, courseId, isActive]);
-			client.release();
+			const res = await this.pool.query(sql, [userId, courseId, isActive]);
 			
 			if (res.rows.length === 0) {
 				throw new Error('Enrollment not found');
@@ -412,9 +376,7 @@ class UserStore {
 				RETURNING *
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId, courseId]);
-			client.release();
+			const res = await this.pool.query(sql, [userId, courseId]);
 			return res.rows[0] || null;
 		} catch (error) {
 			throw new Error(`Could not suspend user from course: ${error}`);
@@ -487,9 +449,7 @@ class UserStore {
         RETURNING *
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [progress, userId, courseId]);
-			client.release();
+			const res = await this.pool.query(sql, [progress, userId, courseId]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not update course progress: ${error}`);
@@ -497,32 +457,27 @@ class UserStore {
 	}
 
 	async emailExists(email) {
-		const client = await this.pool.connect();
 		try {
 			const sql = 'SELECT COUNT(*) FROM users WHERE email = $1';
-			const res = await client.query(sql, [email]);
+			const res = await this.pool.query(sql, [email]);
 			if (res.rows) {
 				return parseInt(res.rows[0].count) > 0;
 			}
 			return false;
 		} finally {
-			client.release();
 		}
 	}
 
 	async authenticate(username, password) {
-		let client;
 		try {
 			const sql = 'SELECT * FROM users WHERE username=($1)';
-			client = await this.pool.connect();
-			const res = await client.query(sql, [username]);
+			const res = await this.pool.query(sql, [username]);
 
 			if (res.rows.length) {
 				const user = res.rows[0];
 				
 				// Check if account is active
 				if (!user.is_active) {
-					client.release();
 					throw new Error('Account has been deactivated. Please contact support for reactivation.');
 				}
 				
@@ -533,45 +488,35 @@ class UserStore {
 				if (isValid) {
 					// Update last_login timestamp on successful authentication
 					const updateSql = 'UPDATE users SET last_login = CURRENT_TIMESTAMP WHERE id = $1 RETURNING *';
-					const updateRes = await client.query(updateSql, [user.id]);
-					client.release();
+					const updateRes = await this.pool.query(updateSql, [user.id]);
 					
 					// Return user with updated last_login
 					return updateRes.rows[0];
 				}
 			} else {
-				client.release();
 				return null;
 			}
 		} catch (error) {
-			// Ensure client is released even if an error occurs
-			if (client) {
-				client.release();
-			}
 			throw new Error(`Could not authenticate: ${error}`);
 		}
 	}
 
 	async usernameExists(username) {
-		const client = await this.pool.connect();
 		try {
 			const sql = 'SELECT COUNT(*) FROM users WHERE username = $1';
-			const res = await client.query(sql, [username]);
+			const res = await this.pool.query(sql, [username]);
 			if (res.rows) {
 				return parseInt(res.rows[0].count) > 0;
 			}
 			return false;
 		} finally {
-			client.release();
 		}
 	}
 
 	async getAdmins() {
 		try {
 			const sql = 'SELECT * FROM users WHERE is_admin = true;';
-			const client = await this.pool.connect();
-			const res = await client.query(sql);
-			client.release();
+			const res = await this.pool.query(sql);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Can't retrieve admins: ${error}`);
@@ -581,9 +526,7 @@ class UserStore {
 	async getStudents() {
 		try {
 			const sql = 'SELECT * FROM users WHERE is_admin = false;';
-			const client = await this.pool.connect();
-			const res = await client.query(sql);
-			client.release();
+			const res = await this.pool.query(sql);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Can't retrieve students: ${error}`);
@@ -609,9 +552,7 @@ class UserStore {
 				GROUP BY c.id
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId, courseId]);
-			client.release();
+			const res = await this.pool.query(sql, [userId, courseId]);
 
 			const result = res.rows[0];
 			if (result) {
@@ -672,9 +613,7 @@ class UserStore {
 				RETURNING id, name, email, username, is_admin, is_active
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId, isActive]);
-			client.release();
+			const res = await this.pool.query(sql, [userId, isActive]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not update user status: ${error}`);

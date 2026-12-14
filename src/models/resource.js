@@ -49,11 +49,9 @@ class ResourceStore {
         ORDER BY r.created_at DESC
       `;
 
-			const client = await this.pool.connect();
 			const res = userId
-				? await client.query(sql, [userId])
-				: await client.query(sql);
-			client.release();
+				? await this.pool.query(sql, [userId])
+				: await this.pool.query(sql);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Can't retrieve resources: ${error}`);
@@ -94,11 +92,9 @@ class ResourceStore {
         GROUP BY r.id
       `;
 
-			const client = await this.pool.connect();
 			const res = userId
-				? await client.query(sql, [id, userId])
-				: await client.query(sql, [id]);
-			client.release();
+				? await this.pool.query(sql, [id, userId])
+				: await this.pool.query(sql, [id]);
 
 			if (res.rows.length === 0) {
 				return null;
@@ -317,11 +313,9 @@ class ResourceStore {
         ORDER BY r.created_at DESC
       `;
 
-			const client = await this.pool.connect();
 			const res = userId
-				? await client.query(sql, [userId])
-				: await client.query(sql);
-			client.release();
+				? await this.pool.query(sql, [userId])
+				: await this.pool.query(sql);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Can't retrieve add-ons: ${error}`);
@@ -342,9 +336,7 @@ class ResourceStore {
           AND o.is_add_on = TRUE
         ) as has_purchased
       `;
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [resourceId, userId]);
-			client.release();
+			const res = await this.pool.query(sql, [resourceId, userId]);
 			return res.rows[0].has_purchased;
 		} catch (error) {
 			throw new Error(`Could not check add-on purchase status: ${error}`);
@@ -370,9 +362,7 @@ class ResourceStore {
         AND r.is_public = true
         ORDER BY o.completed_at DESC
       `;
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId]);
-			client.release();
+			const res = await this.pool.query(sql, [userId]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Can't retrieve user's purchased add-ons: ${error}`);
@@ -408,9 +398,7 @@ class ResourceStore {
         GROUP BY r.id
         ORDER BY r.created_at DESC
       `;
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId]);
-			client.release();
+			const res = await this.pool.query(sql, [userId]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Can't retrieve user's accessible resources: ${error}`);
@@ -456,11 +444,9 @@ class ResourceStore {
         ORDER BY r.created_at DESC
       `;
 
-			const client = await this.pool.connect();
 			const res = userId
-				? await client.query(sql, [type, userId])
-				: await client.query(sql, [type]);
-			client.release();
+				? await this.pool.query(sql, [type, userId])
+				: await this.pool.query(sql, [type]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Can't retrieve resources by type: ${error}`);
@@ -503,11 +489,9 @@ class ResourceStore {
         ORDER BY r.created_at DESC
       `;
 
-			const client = await this.pool.connect();
 			const res = userId
-				? await client.query(sql, [`%${searchTerm}%`, userId])
-				: await client.query(sql, [`%${searchTerm}%`]);
-			client.release();
+				? await this.pool.query(sql, [`%${searchTerm}%`, userId])
+				: await this.pool.query(sql, [`%${searchTerm}%`]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Can't search resources: ${error}`);
@@ -535,9 +519,7 @@ class ResourceStore {
         ORDER BY r.created_at DESC
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [courseId]);
-			client.release();
+			const res = await this.pool.query(sql, [courseId]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Can't retrieve resources by course: ${error}`);
@@ -556,9 +538,7 @@ class ResourceStore {
         ORDER BY r.created_at DESC
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql);
-			client.release();
+			const res = await this.pool.query(sql);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Can't retrieve admin resources: ${error}`);

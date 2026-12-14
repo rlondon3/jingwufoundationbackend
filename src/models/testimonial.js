@@ -18,7 +18,6 @@ class TestimonialsStore {
 	 * Get all approved and public testimonials
 	 */
 	async getPublicTestimonials(limit = null, featuredOnly = false) {
-		let client;
 		try {
 			let sql = `
 				SELECT 
@@ -39,17 +38,12 @@ class TestimonialsStore {
 				sql += ` LIMIT $1`;
 			}
 
-			client = await this.pool.connect();
 			const res = limit
-				? await client.query(sql, [limit])
-				: await client.query(sql);
+				? await this.pool.query(sql, [limit])
+				: await this.pool.query(sql);
 
-			client.release();
 			return res.rows;
 		} catch (error) {
-			if (client) {
-				client.release();
-			}
 			throw new Error(`Can't retrieve public testimonials: ${error}`);
 		}
 	}
@@ -69,7 +63,6 @@ class TestimonialsStore {
 	 * Submit new testimonial
 	 */
 	async submitTestimonial(testimonialData) {
-		let client;
 		try {
 			const sql = `
 				INSERT INTO testimonials (
@@ -79,8 +72,7 @@ class TestimonialsStore {
 				RETURNING *
 			`;
 
-			client = await this.pool.connect();
-			const res = await client.query(sql, [
+			const res = await this.pool.query(sql, [
 				testimonialData.student_name,
 				testimonialData.student_email || null,
 				testimonialData.student_location || null,
@@ -90,12 +82,8 @@ class TestimonialsStore {
 				testimonialData.video_url || null,
 			]);
 
-			client.release();
 			return res.rows[0];
 		} catch (error) {
-			if (client) {
-				client.release();
-			}
 			throw new Error(`Could not submit testimonial: ${error}`);
 		}
 	}
@@ -108,7 +96,6 @@ class TestimonialsStore {
 	 * Get all testimonials with optional status filter
 	 */
 	async getAllTestimonials(status = null) {
-		let client;
 		try {
 			let sql = `
 				SELECT * FROM testimonials
@@ -125,14 +112,9 @@ class TestimonialsStore {
 
 			sql += ` ORDER BY submitted_at DESC`;
 
-			client = await this.pool.connect();
-			const res = await client.query(sql, params);
-			client.release();
+			const res = await this.pool.query(sql, params);
 			return res.rows;
 		} catch (error) {
-			if (client) {
-				client.release();
-			}
 			throw new Error(`Can't retrieve all testimonials: ${error}`);
 		}
 	}
@@ -150,9 +132,7 @@ class TestimonialsStore {
 				RETURNING *
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [id, adminName]);
-			client.release();
+			const res = await this.pool.query(sql, [id, adminName]);
 
 			if (res.rows.length === 0) {
 				throw new Error('Testimonial not found');
@@ -177,9 +157,7 @@ class TestimonialsStore {
 				RETURNING *
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [id, adminName]);
-			client.release();
+			const res = await this.pool.query(sql, [id, adminName]);
 
 			if (res.rows.length === 0) {
 				throw new Error('Testimonial not found');
@@ -203,9 +181,7 @@ class TestimonialsStore {
 				RETURNING *
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [id]);
-			client.release();
+			const res = await this.pool.query(sql, [id]);
 
 			if (res.rows.length === 0) {
 				throw new Error('Testimonial not found');
@@ -231,8 +207,7 @@ class TestimonialsStore {
 				RETURNING *
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [
+			const res = await this.pool.query(sql, [
 				id,
 				testimonialData.student_name,
 				testimonialData.student_email || null,
@@ -242,7 +217,6 @@ class TestimonialsStore {
 				testimonialData.photo_url || null,
 				testimonialData.video_url || null,
 			]);
-			client.release();
 
 			if (res.rows.length === 0) {
 				throw new Error('Testimonial not found');
@@ -260,9 +234,7 @@ class TestimonialsStore {
 	async deleteTestimonial(id) {
 		try {
 			const sql = 'DELETE FROM testimonials WHERE id = $1 RETURNING *';
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [id]);
-			client.release();
+			const res = await this.pool.query(sql, [id]);
 
 			if (res.rows.length === 0) {
 				throw new Error('Testimonial not found');
@@ -289,9 +261,7 @@ class TestimonialsStore {
 				FROM testimonials
 			`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql);
-			client.release();
+			const res = await this.pool.query(sql);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not get testimonial statistics: ${error}`);

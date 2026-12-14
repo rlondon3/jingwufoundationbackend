@@ -36,9 +36,7 @@ class OrderStore {
         LEFT JOIN stripe_orders so ON o.stripe_checkout_session_id = so.checkout_session_id
         ORDER BY o.created_at DESC
       `;
-			const client = await this.pool.connect();
-			const res = await client.query(sql);
-			client.release();
+			const res = await this.pool.query(sql);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Can't retrieve orders: ${error}`);
@@ -69,9 +67,7 @@ class OrderStore {
         LEFT JOIN stripe_orders so ON o.stripe_checkout_session_id = so.checkout_session_id
         WHERE o.id = $1
       `;
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [id]);
-			client.release();
+			const res = await this.pool.query(sql, [id]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Can't find order: ${error}`);
@@ -93,9 +89,7 @@ class OrderStore {
         LEFT JOIN resources r ON o.resource_id = r.id
         WHERE o.stripe_checkout_session_id = $1
       `;
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [checkoutSessionId]);
-			client.release();
+			const res = await this.pool.query(sql, [checkoutSessionId]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Can't find order by Stripe session: ${error}`);
@@ -117,9 +111,7 @@ class OrderStore {
         LEFT JOIN resources r ON o.resource_id = r.id
         WHERE o.paypal_order_id = $1
       `;
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [paypalOrderId]);
-			client.release();
+			const res = await this.pool.query(sql, [paypalOrderId]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Can't find order by PayPal order ID: ${error}`);
@@ -131,15 +123,13 @@ class OrderStore {
 	 */
 	async create(order) {
 		try {
-			const client = await this.pool.connect();
 
 			// Get current course price
 			const courseSql =
 				'SELECT regular_price, title FROM courses WHERE id = $1';
-			const courseRes = await client.query(courseSql, [order.course_id]);
+			const courseRes = await this.pool.query(courseSql, [order.course_id]);
 
 			if (courseRes.rows.length === 0) {
-				client.release();
 				throw new Error('Course not found');
 			}
 
@@ -153,13 +143,12 @@ class OrderStore {
         SELECT id FROM user_courses 
         WHERE user_id = $1 AND course_id = $2 AND (is_active OR NOT granted_by_membership)
       `;
-			const enrollmentRes = await client.query(enrollmentSql, [
+			const enrollmentRes = await this.pool.query(enrollmentSql, [
 				order.user_id,
 				order.course_id,
 			]);
 
 			if (enrollmentRes.rows.length > 0) {
-				client.release();
 				throw new Error('User is already enrolled in this course');
 			}
 
@@ -171,7 +160,7 @@ class OrderStore {
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *
       `;
 
-			const res = await client.query(sql, [
+			const res = await this.pool.query(sql, [
 				order.user_id,
 				order.course_id,
 				coursePrice,
@@ -184,7 +173,6 @@ class OrderStore {
 				courseTitle,
 			]);
 
-			client.release();
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not create course order: ${error}`);
@@ -196,7 +184,6 @@ class OrderStore {
 	 */
 	async createAddOnOrder(order) {
 		try {
-			const client = await this.pool.connect();
 
 			// Get resource details and verify it's a paid add-on
 			const resourceSql = `
@@ -204,17 +191,15 @@ class OrderStore {
         FROM resources 
         WHERE id = $1 AND is_published = true
       `;
-			const resourceRes = await client.query(resourceSql, [order.resource_id]);
+			const resourceRes = await this.pool.query(resourceSql, [order.resource_id]);
 
 			if (resourceRes.rows.length === 0) {
-				client.release();
 				throw new Error('Resource not found or not published');
 			}
 
 			const { price, title: resourceTitle, is_add_on } = resourceRes.rows[0];
 
 			if (!is_add_on || !price) {
-				client.release();
 				throw new Error('Resource is not a paid add-on');
 			}
 
@@ -223,13 +208,12 @@ class OrderStore {
         SELECT id FROM orders 
         WHERE user_id = $1 AND resource_id = $2 AND order_status = 'completed' AND is_add_on = TRUE
       `;
-			const existingOrderRes = await client.query(existingOrderSql, [
+			const existingOrderRes = await this.pool.query(existingOrderSql, [
 				order.user_id,
 				order.resource_id,
 			]);
 
 			if (existingOrderRes.rows.length > 0) {
-				client.release();
 				throw new Error('User has already purchased this add-on');
 			}
 
@@ -241,7 +225,7 @@ class OrderStore {
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING *
       `;
 
-			const res = await client.query(sql, [
+			const res = await this.pool.query(sql, [
 				order.user_id,
 				order.course_id,
 				order.resource_id,
@@ -256,7 +240,6 @@ class OrderStore {
 				resourceTitle,
 			]);
 
-			client.release();
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not create add-on order: ${error}`);
@@ -268,7 +251,6 @@ class OrderStore {
 	 */
 	async createConsultationOrder(order) {
 		try {
-			const client = await this.pool.connect();
 
 			// Q&A consultations are linked to the course the user is viewing
 			// They are service-based add-ons, not resource-based
@@ -279,7 +261,7 @@ class OrderStore {
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING *
       `;
 
-			const res = await client.query(sql, [
+			const res = await this.pool.query(sql, [
 				order.user_id,
 				order.course_id, // course_id from the course page context
 				null, // resource_id = null for consultations  
@@ -294,7 +276,6 @@ class OrderStore {
 				order.item_name, // consultation type name
 			]);
 
-			client.release();
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not create consultation order: ${error}`);
@@ -320,14 +301,12 @@ class OrderStore {
           updated_at = CURRENT_TIMESTAMP
         WHERE id = $4 RETURNING *
       `;
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [
+			const res = await this.pool.query(sql, [
 				status,
 				stripePaymentIntentId,
 				notes,
 				orderId,
 			]);
-			client.release();
 
 			if (res.rows.length === 0) {
 				throw new Error('Order not found');
@@ -468,9 +447,7 @@ class OrderStore {
         WHERE o.is_add_on = TRUE
         ORDER BY o.created_at DESC
       `;
-			const client = await this.pool.connect();
-			const res = await client.query(sql);
-			client.release();
+			const res = await this.pool.query(sql);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Can't retrieve add-on orders: ${error}`);
@@ -489,9 +466,7 @@ class OrderStore {
           AND order_status = 'completed' AND is_add_on = TRUE
         ) as has_purchased
       `;
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId, resourceId]);
-			client.release();
+			const res = await this.pool.query(sql, [userId, resourceId]);
 			return res.rows[0].has_purchased;
 		} catch (error) {
 			throw new Error(`Could not check add-on purchase status: ${error}`);
@@ -511,9 +486,7 @@ class OrderStore {
         WHERE o.user_id = $1 AND o.order_status = 'completed' AND o.is_add_on = TRUE
         ORDER BY o.completed_at DESC
       `;
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId]);
-			client.release();
+			const res = await this.pool.query(sql, [userId]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Can't retrieve user's purchased add-ons: ${error}`);
@@ -545,9 +518,7 @@ class OrderStore {
         WHERE o.user_id = $1
         ORDER BY o.created_at DESC
       `;
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId]);
-			client.release();
+			const res = await this.pool.query(sql, [userId]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Can't retrieve user orders: ${error}`);
@@ -573,9 +544,7 @@ class OrderStore {
         WHERE o.user_id = $1 AND o.order_status = 'completed'
         ORDER BY o.completed_at DESC
       `;
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId]);
-			client.release();
+			const res = await this.pool.query(sql, [userId]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Can't retrieve user purchases: ${error}`);
@@ -591,9 +560,7 @@ class OrderStore {
         SELECT id FROM orders 
         WHERE user_id = $1 AND course_id = $2 AND order_status = 'completed' AND is_add_on = FALSE
       `;
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId, courseId]);
-			client.release();
+			const res = await this.pool.query(sql, [userId, courseId]);
 			return res.rows.length > 0;
 		} catch (error) {
 			throw new Error(`Could not check purchase status: ${error}`);
@@ -627,9 +594,7 @@ class OrderStore {
         WHERE o.order_status = 'completed'
         ORDER BY o.completed_at DESC
       `;
-			const client = await this.pool.connect();
-			const res = await client.query(sql);
-			client.release();
+			const res = await this.pool.query(sql);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Can't retrieve successful orders: ${error}`);
@@ -657,9 +622,7 @@ class OrderStore {
           COALESCE(AVG(COALESCE(course_price, add_on_price)) FILTER (WHERE order_status = 'completed'), 0) as avg_order_value
         FROM orders
       `;
-			const client = await this.pool.connect();
-			const res = await client.query(sql);
-			client.release();
+			const res = await this.pool.query(sql);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Can't retrieve order statistics: ${error}`);
@@ -687,9 +650,7 @@ class OrderStore {
         GROUP BY DATE(completed_at)
         ORDER BY date DESC
       `;
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [startDate, endDate]);
-			client.release();
+			const res = await this.pool.query(sql, [startDate, endDate]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Can't retrieve revenue data: ${error}`);
@@ -713,9 +674,7 @@ class OrderStore {
         ORDER BY total_sales DESC
         LIMIT $1
       `;
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [limit]);
-			client.release();
+			const res = await this.pool.query(sql, [limit]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Can't retrieve top selling courses: ${error}`);
@@ -739,9 +698,7 @@ class OrderStore {
         ORDER BY total_sales DESC
         LIMIT $1
       `;
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [limit]);
-			client.release();
+			const res = await this.pool.query(sql, [limit]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Can't retrieve top selling add-ons: ${error}`);
@@ -763,9 +720,7 @@ class OrderStore {
           updated_at = CURRENT_TIMESTAMP
         WHERE id = $2 RETURNING *
       `;
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [checkoutSessionId, orderId]);
-			client.release();
+			const res = await this.pool.query(sql, [checkoutSessionId, orderId]);
 
 			if (res.rows.length === 0) {
 				throw new Error('Order not found');

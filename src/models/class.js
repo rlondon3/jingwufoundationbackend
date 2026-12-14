@@ -18,7 +18,6 @@ class ClassesStore {
 	 * Get all published classes with their sessions
 	 */
 	async getPublishedClasses() {
-		let client;
 		try {
 			const sql = `
         SELECT 
@@ -34,8 +33,7 @@ class ClassesStore {
         ORDER BY c.class_name, c.start_time
       `;
 
-			client = await this.pool.connect();
-			const res = await client.query(sql);
+			const res = await this.pool.query(sql);
 
 			// Get sessions for each class
 			const classes = res.rows;
@@ -55,17 +53,12 @@ class ClassesStore {
 							WHEN 'sunday' THEN 7 
 						END, start_time
 				`;
-				const sessionsRes = await client.query(sessionsQuery, [classItem.id]);
+				const sessionsRes = await this.pool.query(sessionsQuery, [classItem.id]);
 				classItem.sessions = sessionsRes.rows;
 			}
 
-			client.release();
 			return classes;
 		} catch (error) {
-			// Ensure client is released even if an error occurs
-			if (client) {
-				client.release();
-			}
 			throw new Error(`Can't retrieve published classes: ${error}`);
 		}
 	}
@@ -85,7 +78,6 @@ class ClassesStore {
 	 * Helper method to get class with sessions
 	 */
 	async getClassWithSessions(id) {
-		let client;
 		try {
 			const sql = `
         SELECT 
@@ -100,11 +92,9 @@ class ClassesStore {
         GROUP BY c.id
       `;
 
-			client = await this.pool.connect();
-			const res = await client.query(sql, [id]);
+			const res = await this.pool.query(sql, [id]);
 
 			if (res.rows.length === 0) {
-				client.release();
 				return null;
 			}
 
@@ -126,15 +116,11 @@ class ClassesStore {
 						WHEN 'sunday' THEN 7 
 					END, start_time
 			`;
-			const sessionsRes = await client.query(sessionsQuery, [id]);
+			const sessionsRes = await this.pool.query(sessionsQuery, [id]);
 			classItem.sessions = sessionsRes.rows;
 
-			client.release();
 			return classItem;
 		} catch (error) {
-			if (client) {
-				client.release();
-			}
 			throw error;
 		}
 	}
@@ -202,16 +188,14 @@ class ClassesStore {
 			}
 
 			await client.query('COMMIT');
-			client.release();
 
 			// Return class with sessions
 			return await this.getClassWithSessions(newClass.id);
 		} catch (error) {
-			if (client) {
-				await client.query('ROLLBACK');
-				client.release();
-			}
+			if (client) await client.query('ROLLBACK').catch(() => {});
 			throw new Error(`Could not create class: ${error}`);
+		} finally {
+			client?.release();
 		}
 	}
 
@@ -295,16 +279,14 @@ class ClassesStore {
 			}
 
 			await client.query('COMMIT');
-			client.release();
 
 			// Return class with sessions
 			return await this.getClassWithSessions(id);
 		} catch (error) {
-			if (client) {
-				await client.query('ROLLBACK');
-				client.release();
-			}
+			if (client) await client.query('ROLLBACK').catch(() => {});
 			throw new Error(`Could not update class: ${error}`);
+		} finally {
+			client?.release();
 		}
 	}
 
@@ -314,9 +296,7 @@ class ClassesStore {
 	async deleteClass(id) {
 		try {
 			const sql = 'DELETE FROM classes WHERE id = $1 RETURNING *';
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [id]);
-			client.release();
+			const res = await this.pool.query(sql, [id]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not delete class: ${error}`);
@@ -328,27 +308,24 @@ class ClassesStore {
 	 */
 	async addInterest(classId, contactData) {
 		try {
-			const client = await this.pool.connect();
 
 			// Check if class exists
-			const classRes = await client.query(
+			const classRes = await this.pool.query(
 				'SELECT * FROM classes WHERE id = $1',
 				[classId]
 			);
 
 			if (classRes.rows.length === 0) {
-				client.release();
 				throw new Error('Class not found');
 			}
 
 			// Check if email already expressed interest for this class
-			const existingRes = await client.query(
+			const existingRes = await this.pool.query(
 				'SELECT * FROM class_waitlist WHERE class_id = $1 AND contact_email = $2',
 				[classId, contactData.email]
 			);
 
 			if (existingRes.rows.length > 0) {
-				client.release();
 				throw new Error('Email already registered interest for this class');
 			}
 
@@ -358,14 +335,13 @@ class ClassesStore {
 			VALUES ($1, $2, $3, $4, 'interested') RETURNING *
 		`;
 
-			const interestRes = await client.query(interestSql, [
+			const interestRes = await this.pool.query(interestSql, [
 				classId,
 				contactData.name,
 				contactData.email,
 				contactData.phone || null,
 			]);
 
-			client.release();
 
 			return {
 				status: 'interested',
@@ -404,9 +380,7 @@ class ClassesStore {
 				cw.created_at
 		`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [classId]);
-			client.release();
+			const res = await this.pool.query(sql, [classId]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not get class interest: ${error.message}`);
@@ -425,9 +399,7 @@ class ClassesStore {
 			RETURNING *
 		`;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [interestId]);
-			client.release();
+			const res = await this.pool.query(sql, [interestId]);
 
 			if (res.rows.length === 0) {
 				throw new Error('Interest entry not found or already converted');
@@ -447,9 +419,7 @@ class ClassesStore {
 	async removeInterest(interestId) {
 		try {
 			const sql = 'DELETE FROM class_waitlist WHERE id = $1 RETURNING *';
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [interestId]);
-			client.release();
+			const res = await this.pool.query(sql, [interestId]);
 
 			if (res.rows.length === 0) {
 				throw new Error('Interest entry not found');
@@ -470,34 +440,31 @@ class ClassesStore {
 	 */
 	async enrollInClass(userId, classId) {
 		try {
-			const client = await this.pool.connect();
 
 			// Check if class exists and get details
-			const classRes = await client.query(
+			const classRes = await this.pool.query(
 				'SELECT * FROM classes WHERE id = $1',
 				[classId]
 			);
 
 			if (classRes.rows.length === 0) {
-				client.release();
 				throw new Error('Class not found');
 			}
 
 			const classInfo = classRes.rows[0];
 
 			// Check if user is already enrolled
-			const enrollmentRes = await client.query(
+			const enrollmentRes = await this.pool.query(
 				'SELECT * FROM class_enrollments WHERE user_id = $1 AND class_id = $2',
 				[userId, classId]
 			);
 
 			if (enrollmentRes.rows.length > 0) {
-				client.release();
 				throw new Error('User already enrolled in this class');
 			}
 
 			// Check current enrollment count
-			const countRes = await client.query(
+			const countRes = await this.pool.query(
 				"SELECT COUNT(*) as count FROM class_enrollments WHERE class_id = $1 AND status = 'enrolled'",
 				[classId]
 			);
@@ -511,11 +478,10 @@ class ClassesStore {
             INSERT INTO class_waitlist (user_id, class_id, status)
             VALUES ($1, $2, 'waiting') RETURNING *
           `;
-					const waitlistRes = await client.query(waitlistSql, [
+					const waitlistRes = await this.pool.query(waitlistSql, [
 						userId,
 						classId,
 					]);
-					client.release();
 
 					return {
 						status: 'waitlisted',
@@ -523,7 +489,6 @@ class ClassesStore {
 						waitlist_entry: waitlistRes.rows[0],
 					};
 				} else {
-					client.release();
 					throw new Error('Class is full and waitlist is not enabled');
 				}
 			}
@@ -534,11 +499,10 @@ class ClassesStore {
         VALUES ($1, $2, 'enrolled') RETURNING *
       `;
 
-			const enrollmentResult = await client.query(enrollmentSql, [
+			const enrollmentResult = await this.pool.query(enrollmentSql, [
 				userId,
 				classId,
 			]);
-			client.release();
 
 			return {
 				status: 'enrolled',
@@ -546,10 +510,6 @@ class ClassesStore {
 				enrollment: enrollmentResult.rows[0],
 			};
 		} catch (error) {
-			// Ensure client is released even if an error occurs
-			if (client) {
-				client.release();
-			}
 			throw new Error(`Could not enroll in class: ${error}`);
 		}
 	}
@@ -558,8 +518,9 @@ class ClassesStore {
 	 * Remove user from class
 	 */
 	async removeFromClass(userId, classId) {
+		let client;
 		try {
-			const client = await this.pool.connect();
+			client = await this.pool.connect();
 
 			// Remove from enrollment
 			const enrollmentSql =
@@ -579,18 +540,15 @@ class ClassesStore {
 				await this.promoteFromWaitlist(classId, client);
 			}
 
-			client.release();
 
 			return {
 				removed_from_enrollment: enrollmentRes.rows.length > 0,
 				removed_from_waitlist: waitlistRes.rows.length > 0,
 			};
 		} catch (error) {
-			// Ensure client is released even if an error occurs
-			if (client) {
-				client.release();
-			}
 			throw new Error(`Could not remove from class: ${error}`);
+		} finally {
+			client?.release();
 		}
 	}
 
@@ -601,7 +559,6 @@ class ClassesStore {
 		try {
 			const shouldReleaseClient = !client;
 			if (!client) {
-				client = await this.pool.connect();
 			}
 
 			// Get next person on waitlist
@@ -659,9 +616,7 @@ class ClassesStore {
         ORDER BY c.day_of_week, c.start_time
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId]);
-			client.release();
+			const res = await this.pool.query(sql, [userId]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not get user classes: ${error}`);
@@ -685,9 +640,7 @@ class ClassesStore {
         ORDER BY cw.created_at
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [userId]);
-			client.release();
+			const res = await this.pool.query(sql, [userId]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not get user waitlist: ${error}`);
@@ -699,39 +652,36 @@ class ClassesStore {
 	 */
 	async adminEnrollStudent(classId, studentData) {
 		try {
-			const client = await this.pool.connect();
 
 			// Check if class exists and get details
-			const classRes = await client.query(
+			const classRes = await this.pool.query(
 				'SELECT * FROM classes WHERE id = $1',
 				[classId]
 			);
 
 			if (classRes.rows.length === 0) {
-				client.release();
 				throw new Error('Class not found');
 			}
 
 			const classInfo = classRes.rows[0];
 
 			// Check if student is already enrolled (by email)
-			const enrollmentRes = await client.query(
+			const enrollmentRes = await this.pool.query(
 				'SELECT * FROM class_manual_enrollments WHERE student_email = $1 AND class_id = $2',
 				[studentData.email, classId]
 			);
 
 			if (enrollmentRes.rows.length > 0) {
-				client.release();
 				throw new Error('Student already enrolled in this class');
 			}
 
 			// Check current enrollment count (both user and manual enrollments)
-			const userCountRes = await client.query(
+			const userCountRes = await this.pool.query(
 				"SELECT COUNT(*) as count FROM class_enrollments WHERE class_id = $1 AND status = 'enrolled'",
 				[classId]
 			);
 
-			const manualCountRes = await client.query(
+			const manualCountRes = await this.pool.query(
 				"SELECT COUNT(*) as count FROM class_manual_enrollments WHERE class_id = $1 AND status = 'enrolled'",
 				[classId]
 			);
@@ -741,7 +691,6 @@ class ClassesStore {
 				parseInt(manualCountRes.rows[0].count);
 
 			if (currentCount >= classInfo.max_capacity) {
-				client.release();
 				throw new Error('Class is full');
 			}
 
@@ -751,14 +700,13 @@ class ClassesStore {
         VALUES ($1, $2, $3, $4, $5, 'enrolled') RETURNING *
       `;
 
-			const enrollmentResult = await client.query(enrollmentSql, [
+			const enrollmentResult = await this.pool.query(enrollmentSql, [
 				classId,
 				studentData.name,
 				studentData.email,
 				studentData.phone,
 				studentData.notes,
 			]);
-			client.release();
 
 			return {
 				status: 'enrolled',
@@ -779,10 +727,9 @@ class ClassesStore {
 	 */
 	async enrollPaidStudent(classId, { name, email }) {
 		// Is this email an existing account (student)?
-		const client = await this.pool.connect();
 		let isExistingUser = false;
 		try {
-			const userRes = await client.query(
+			const userRes = await this.pool.query(
 				'SELECT id FROM users WHERE email = $1',
 				[email]
 			);
@@ -790,7 +737,6 @@ class ClassesStore {
 		} catch (error) {
 			console.error('enrollPaidStudent user lookup failed:', error);
 		} finally {
-			client.release();
 		}
 
 		if (isExistingUser) {
@@ -828,7 +774,6 @@ class ClassesStore {
 	 * Get all classes with sessions (admin view)
 	 */
 	async getAllClasses() {
-		let client;
 		try {
 			const sql = `
         SELECT 
@@ -843,8 +788,7 @@ class ClassesStore {
         ORDER BY c.created_at DESC
       `;
 
-			client = await this.pool.connect();
-			const res = await client.query(sql);
+			const res = await this.pool.query(sql);
 
 			// Get sessions for each class
 			const classes = res.rows;
@@ -864,16 +808,12 @@ class ClassesStore {
 							WHEN 'sunday' THEN 7 
 						END, start_time
 				`;
-				const sessionsRes = await client.query(sessionsQuery, [classItem.id]);
+				const sessionsRes = await this.pool.query(sessionsQuery, [classItem.id]);
 				classItem.sessions = sessionsRes.rows;
 			}
 
-			client.release();
 			return classes;
 		} catch (error) {
-			if (client) {
-				client.release();
-			}
 			throw new Error(`Can't retrieve all classes: ${error}`);
 		}
 	}
@@ -883,7 +823,6 @@ class ClassesStore {
 	 */
 	async getClassEnrollments(classId) {
 		try {
-			const client = await this.pool.connect();
 
 			// Get user enrollments
 			const userEnrollmentsSql = `
@@ -910,10 +849,9 @@ class ClassesStore {
         ORDER BY cme.enrolled_at
       `;
 
-			const userRes = await client.query(userEnrollmentsSql, [classId]);
-			const manualRes = await client.query(manualEnrollmentsSql, [classId]);
+			const userRes = await this.pool.query(userEnrollmentsSql, [classId]);
+			const manualRes = await this.pool.query(manualEnrollmentsSql, [classId]);
 
-			client.release();
 
 			// Combine and sort by enrollment date
 			const allEnrollments = [...userRes.rows, ...manualRes.rows];
@@ -944,9 +882,7 @@ class ClassesStore {
         ORDER BY cw.created_at
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql, [classId]);
-			client.release();
+			const res = await this.pool.query(sql, [classId]);
 			return res.rows;
 		} catch (error) {
 			throw new Error(`Could not get class waitlist: ${error}`);
@@ -970,9 +906,7 @@ class ClassesStore {
         FROM classes
       `;
 
-			const client = await this.pool.connect();
-			const res = await client.query(sql);
-			client.release();
+			const res = await this.pool.query(sql);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not get class statistics: ${error}`);
