@@ -20,6 +20,28 @@ const resources_route = (app) => {
 	// ========================
 
 	/**
+	 * Paid add-ons in a list: keep what the "Premium Content" card shows
+	 * (title, description, price, thumbnail) but drop the paid material itself
+	 * unless this user bought it, as GET /resources/:id already does. The pages
+	 * hide it too, but only in the browser: the API used to send whole books
+	 * to anyone.
+	 */
+	const lockPaidContent = (req, resources) =>
+		resources.map((r) => {
+			if (!r.is_add_on || req.user?.is_admin) return r;
+			const hasAccess = Boolean(r.user_has_access ?? r.user_has_purchased);
+			if (hasAccess) return r;
+			return {
+				...r,
+				content: null,
+				video_url: null,
+				audio_url: null,
+				file_path: null,
+				user_has_access: false,
+			};
+		});
+
+	/**
 	 * Get all published resources with purchase status for authenticated users
 	 * GET /resources
 	 */
@@ -27,7 +49,7 @@ const resources_route = (app) => {
 		try {
 			const userId = req.user?.id || null;
 			const resources = await store.index(userId);
-			return res.status(200).json(resources);
+			return res.status(200).json(lockPaidContent(req, resources));
 		} catch (error) {
 			console.error('Get resources error:', error);
 			return res.status(500).json({ error: 'Failed to retrieve resources' });
@@ -105,7 +127,7 @@ const resources_route = (app) => {
 
 			const userId = req.user?.id || null;
 			const resources = await store.getByType(type, userId);
-			return res.status(200).json(resources);
+			return res.status(200).json(lockPaidContent(req, resources));
 		} catch (error) {
 			console.error('Get resources by type error:', error);
 			return res
@@ -122,7 +144,7 @@ const resources_route = (app) => {
 		try {
 			const author = req.params.author;
 			const resources = await store.getByAuthor(author);
-			return res.status(200).json(resources);
+			return res.status(200).json(lockPaidContent(req, resources));
 		} catch (error) {
 			console.error('Get resources by author error:', error);
 			return res
@@ -151,7 +173,7 @@ const resources_route = (app) => {
 
 			const userId = req.user?.id || null;
 			const resources = await store.search(searchTerm, userId);
-			return res.status(200).json(resources);
+			return res.status(200).json(lockPaidContent(req, resources));
 		} catch (error) {
 			console.error('Search resources error:', error);
 			return res.status(500).json({ error: 'Failed to search resources' });
@@ -166,7 +188,7 @@ const resources_route = (app) => {
 		try {
 			const courseId = parseInt(req.params.courseId);
 			const resources = await store.getByCourse(courseId);
-			return res.status(200).json(resources);
+			return res.status(200).json(lockPaidContent(req, resources));
 		} catch (error) {
 			console.error('Get resources by course error:', error);
 			return res
@@ -201,7 +223,7 @@ const resources_route = (app) => {
 		try {
 			const userId = req.user?.id || null;
 			const addOns = await store.getAddOns(userId);
-			return res.status(200).json(addOns);
+			return res.status(200).json(lockPaidContent(req, addOns));
 		} catch (error) {
 			console.error('Get add-ons error:', error);
 			return res.status(500).json({ error: 'Failed to retrieve add-ons' });
