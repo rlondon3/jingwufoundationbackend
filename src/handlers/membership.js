@@ -132,15 +132,45 @@ const handlePayPalMembershipSubscription = async (sub, pool) => {
 	return true;
 };
 
+/** Memberships still marked live whose period has passed: ask the provider what happened */
+const refreshOverdue = async (pool) => {
+	const store = new MembershipStore(pool);
+	const rows = (
+		await pool.query(
+			`SELECT stripe_subscription_id, paypal_subscription_id FROM subscriptions
+			 WHERE subscription_type = $1 AND status = ANY($2) AND current_period_end < NOW()`,
+			[KIND, LIVE]
+		)
+	).rows;
+	for (const row of rows) {
+		try {
+			if (row.stripe_subscription_id) {
+				await store.recordStripe(await retrieveSub(row.stripe_subscription_id));
+			} else if (row.paypal_subscription_id) {
+				const sub = await getPayPalSubscription(row.paypal_subscription_id);
+				if (sub) await store.recordPayPal(sub);
+			}
+		} catch (err) {
+			console.error('Membership refresh failed:', err.message);
+		}
+	}
+	return rows.length;
+};
+
 /* ─── Routes ─── */
 
 const membership_route = (app) => {
 	const pool = app.locals.pool;
 	const store = new MembershipStore(pool);
 
-	// Runs out memberships whose paid month ended and enrolls members in newly published Series
+	// Hourly: re-check with Stripe/PayPal any membership whose month looks over
+	// (in case a renewal webhook never arrived), then pause memberships that
+	// really ended and enroll members in newly published Series
 	if (process.env.NODE_ENV !== 'test') {
-		const sweep = () => store.syncAll().catch((err) => console.error('Membership sweep failed:', err.message));
+		const sweep = () =>
+			refreshOverdue(pool)
+				.then(() => store.syncAll())
+				.catch((err) => console.error('Membership sweep failed:', err.message));
 		setTimeout(sweep, 60 * 1000).unref();
 		setInterval(sweep, 60 * 60 * 1000).unref();
 	}
@@ -323,4 +353,4 @@ const membership_route = (app) => {
 	});
 };
 
-module.exports = { membership_route, handleStripeMembershipEvent, handlePayPalMembershipSubscription };
+module.exports = { membership_route, handleStripeMembershipEvent, handlePayPalMembershipSubscription, refreshOverdue };
