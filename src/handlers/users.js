@@ -2,6 +2,7 @@ require('dotenv').config();
 const { handleInviteSignup } = require('./playlists');
 const { UserStore, handleUserErrors } = require('../models/user');
 const { CourseStore } = require('../models/course');
+const { MembershipStore } = require('../models/membership');
 const { generateToken } = require('../middleware/auth');
 const { TermsOfServiceStore } = require('../models/termsOfService');
 const { auditInfo } = require('./termsOfService');
@@ -44,7 +45,9 @@ const users_route = (app) => {
 						 ORDER BY u.unlocked_at`
 					)
 				).rows;
+				const members = await new MembershipStore(pool).activeMemberIds();
 				for (const user of list) {
+					user.is_member = members.has(user.id);
 					user.unlocked_playlists = unlocks
 						.filter((r) => r.user_id === user.id)
 						.map(({ id, title, unlocked_at }) => ({ id, title, unlocked_at }));
@@ -681,8 +684,9 @@ const users_route = (app) => {
 		const { id: userId, courseId } = req.params;
 
 		try {
-			// Check if user already enrolled (including suspended enrollments)
-			const isAlreadyEnrolled = await store.isUserEnrolledAny(
+			// Check if user already enrolled (including suspended enrollments,
+			// but not a paused one from a Series membership that ended)
+			const isAlreadyEnrolled = await store.hasOwnEnrollment(
 				parseInt(userId),
 				parseInt(courseId)
 			);

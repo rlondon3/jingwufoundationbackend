@@ -14,6 +14,8 @@ const { generateResourcePdf, pdfFileName } = require('../utilis/resourcePdf');
 const { deliverShopPurchase, emailSchema } = require('./shopPurchases');
 
 const { OrderStore } = require('../models/order');
+const { handleStripeMembershipEvent } = require('./membership');
+const { stripePeriod } = require('../models/membership');
 const { MessageStore } = require('../models/message');
 const { ReunionDepositStore } = require('../models/reunionDeposit');
 const {
@@ -1516,8 +1518,10 @@ const webhook = async (req, res) => {
 			return res.status(400).send(`Webhook Error: ${err.message}`);
 		}
 
-		// Handle the event
-		await handleStripeEvent(event, req.app.locals.pool);
+		// Series membership events are handled on their own (handlers/membership.js)
+		if (!(await handleStripeMembershipEvent(event, req.app.locals.pool))) {
+			await handleStripeEvent(event, req.app.locals.pool);
+		}
 
 		res.json({ received: true });
 	} catch (error) {
@@ -1997,12 +2001,10 @@ async function handleStripeEvent(event, pool) {
 				}
 
 				// Validate and convert timestamps
-				const startDate = subscription.current_period_start
-					? new Date(subscription.current_period_start * 1000)
-					: new Date();
-				const endDate = subscription.current_period_end
-					? new Date(subscription.current_period_end * 1000)
-					: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000); // Default to 30 days from now
+				// Since Stripe API 2025-03-31.basil the period is on the subscription item
+				const period = stripePeriod(subscription);
+				const startDate = period.start || new Date();
+				const endDate = period.end || new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
 
 				await pool.query(subscriptionSql, [
 					userId,
@@ -2087,8 +2089,8 @@ async function syncCustomerFromStripe(customerId, pool) {
 			customerId,
 			subscriptionId: subscription.id,
 			priceId: subscription.items.data[0].price.id,
-			currentPeriodStart: subscription.current_period_start,
-			currentPeriodEnd: subscription.current_period_end,
+			currentPeriodStart: subscription.items.data[0]?.current_period_start ?? subscription.current_period_start,
+			currentPeriodEnd: subscription.items.data[0]?.current_period_end ?? subscription.current_period_end,
 			cancelAtPeriodEnd: subscription.cancel_at_period_end,
 			paymentMethodBrand:
 				subscription.default_payment_method?.card?.brand || null,

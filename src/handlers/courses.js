@@ -12,6 +12,7 @@ const {
 	optionalAuth,
 } = require('../middleware/auth');
 const { UserStore } = require('../models/user');
+const { MembershipStore } = require('../models/membership');
 const {
 	LAUNCH_CODE_PATTERN,
 	getLaunchCode,
@@ -50,6 +51,21 @@ const courses_route = (app) => {
 	const pool = app.locals.pool;
 	const store = new CourseStore(pool);
 
+	/** A Series just published or changed: members get it right away */
+	const syncMembers = (pool, course) => {
+		if (!course?.is_series) return;
+		new MembershipStore(pool).syncAll().catch((err) => console.error('Membership sync after course save failed:', err.message));
+	};
+
+	/** Lesson videos and text only for admins and students with an active enrollment */
+	const lessonsForViewer = async (req, courseId, lessons) => {
+		const allowed =
+			req.user?.is_admin ||
+			(req.user?.id && courseId && (await new UserStore(req.app.locals.pool).isUserEnrolled(req.user.id, courseId)));
+		if (allowed) return lessons;
+		return (lessons || []).map((l) => (l ? { ...l, content_url: null, content_text: null } : l));
+	};
+
 	const index = async (req, res) => {
 		try {
 			const store = new CourseStore(req.app.locals.pool);
@@ -75,13 +91,14 @@ const courses_route = (app) => {
 				return res.status(404).json({ error: 'Course not found' });
 			}
 
-			// Lesson videos and text are for admins and students who own the
-			// course; everyone else (the public course page, the catalog) gets
+			// Lesson videos and text are for admins and students with an active
+			// enrollment (a suspended one, or a membership that ended, doesn't
+			// count); everyone else (the public course page, the catalog) gets
 			// the outline only.
 			const canViewContent =
 				req.user?.is_admin ||
 				(req.user?.id &&
-					(await new UserStore(req.app.locals.pool).isUserEnrolledAny(
+					(await new UserStore(req.app.locals.pool).isUserEnrolled(
 						req.user.id,
 						courseId
 					)));
@@ -139,6 +156,7 @@ const courses_route = (app) => {
 			// Return created course with features
 			const fullCourse = await store.show(newCourse.id);
 			fullCourse.launch_code = await getLaunchCode(req.app.locals.pool, newCourse.id);
+			syncMembers(req.app.locals.pool, newCourse);
 			return res.status(201).json(fullCourse);
 		} catch (error) {
 			console.error('Create course error:', error);
@@ -197,6 +215,7 @@ const courses_route = (app) => {
 				}
 			}
 
+			syncMembers(req.app.locals.pool, updatedCourse);
 			return res.status(200).json(updatedCourse);
 		} catch (error) {
 			console.error('Update course error:', error);
@@ -491,7 +510,7 @@ const courses_route = (app) => {
 		try {
 			const store = new CourseStore(req.app.locals.pool);
 			const lessons = await store.getLessonsByCourse(parseInt(courseId));
-			return res.status(200).json(lessons);
+			return res.status(200).json(await lessonsForViewer(req, parseInt(courseId), lessons));
 		} catch (error) {
 			console.error('Get lessons by course error:', error);
 			return res.status(500).json({ error: 'Failed to get lessons' });
@@ -508,7 +527,8 @@ const courses_route = (app) => {
 		try {
 			const store = new CourseStore(req.app.locals.pool);
 			const lessons = await store.getLessonsByModule(parseInt(moduleId));
-			return res.status(200).json(lessons);
+			const owner = await req.app.locals.pool.query('SELECT course_id FROM modules WHERE id = $1', [parseInt(moduleId)]);
+			return res.status(200).json(await lessonsForViewer(req, owner.rows[0]?.course_id, lessons));
 		} catch (error) {
 			console.error('Get lessons by module error:', error);
 			return res.status(500).json({ error: 'Failed to get lessons' });

@@ -8,6 +8,7 @@ const {
 const {
 	authenticationToken,
 	authenticateUserId,
+	requireAdmin,
 } = require('../middleware/auth');
 const { generateResourcePdf, pdfFileName } = require('../utilis/resourcePdf');
 const { deliverShopPurchase, emailSchema } = require('./shopPurchases');
@@ -21,7 +22,15 @@ const {
 } = require('../config/reunionTerms');
 const OptimizedNeigongAgent = require('../utilis/optimizedAgent');
 
-const { PAYPAL_BASE_URL, getPayPalAccessToken } = require('../utilis/paypalApi');
+const {
+	PAYPAL_BASE_URL,
+	getPayPalAccessToken,
+	getPayPalOrder,
+	getPayPalSubscription,
+	getPayPalCapture,
+	verifyPayPalWebhook,
+} = require('../utilis/paypalApi');
+const { handlePayPalMembershipSubscription } = require('./membership');
 const {
 	coursePrice,
 	resourcePrice,
@@ -1398,19 +1407,24 @@ const shopInfo = async (req, res) => {
  */
 const webhook = async (req, res) => {
 	try {
-		// PayPal webhook verification would go here
-		// For now, we'll handle the common webhook events
-		
-		// Parse the raw buffer data to JSON
 		let event;
 		if (Buffer.isBuffer(req.body)) {
-			const rawBody = req.body.toString('utf8');
-			event = JSON.parse(rawBody);
+			event = JSON.parse(req.body.toString('utf8'));
 		} else {
 			event = req.body;
 		}
 
-		// Handle the event
+		// With PAYPAL_WEBHOOK_ID set, PayPal's signature is checked. Either way,
+		// handlePayPalEvent acts only on what it fetches back from PayPal, never
+		// on the body of the request, so a forged event changes nothing.
+		const verified = await verifyPayPalWebhook(req.headers, event).catch((err) => {
+			console.error('PayPal webhook verification error:', err.message);
+			return false;
+		});
+		if (verified === false) {
+			return res.status(400).json({ error: 'Webhook signature verification failed' });
+		}
+
 		await handlePayPalEvent(event, req.app.locals.pool);
 
 		res.json({ received: true });
@@ -1690,41 +1704,40 @@ const verifyPayment = async (req, res) => {
 };
 
 /**
- * Manual subscription activation (for testing when webhooks don't work)
- * POST /paypal/manual-subscription-activate
+ * Activate an Intensive Mentorship subscription when the student returns
+ * from PayPal (the webhook may not have arrived yet).
+ * POST /paypal/manual-subscription-activate { subscription_id } — signed in.
+ * The subscription is read from PayPal: it must be active and belong to the
+ * signed-in student.
  */
 const manualSubscriptionActivate = async (req, res) => {
 	try {
-		const { subscription_id, user_id, full_name, email, course_id } = req.body;
-		
-		if (!subscription_id || !user_id || !full_name || !email) {
-			return res.status(400).json({ error: 'Missing required fields: subscription_id, user_id, full_name, email' });
+		const { subscription_id } = req.body || {};
+		if (!subscription_id) {
+			return res.status(400).json({ error: 'subscription_id is required' });
 		}
-		
-		// Create the resource object that would come from PayPal webhook
-		const resource = {
-			id: subscription_id,
-			custom_id: JSON.stringify({
-				type: 'intensive_mentorship_subscription',
-				user_id: user_id,
-				course_id: course_id || null,
-				full_name: full_name,
-				email: email
-			})
-		};
-		
-		
-		// Call the same handler as the webhook would
-		await handleSubscriptionActivated(resource, req.app.locals.pool);
-		
-		res.json({ 
-			success: true, 
-			message: 'Subscription activated manually',
-			subscription_id: subscription_id
-		});
+
+		const sub = await getPayPalSubscription(String(subscription_id));
+		let meta = {};
+		try {
+			meta = JSON.parse(sub?.custom_id || '{}');
+		} catch {
+			meta = {};
+		}
+		const owner = Number(meta.user_id || meta.u);
+		if (!sub || (meta.t !== 'ims' && meta.type !== 'intensive_mentorship_subscription') || owner !== Number(req.user.id)) {
+			return res.status(404).json({ error: 'Subscription not found' });
+		}
+		if (sub.status !== 'ACTIVE') {
+			return res.status(409).json({ error: 'The subscription is not active yet', status: sub.status });
+		}
+
+		await handleSubscriptionActivated(sub, req.app.locals.pool);
+
+		res.json({ success: true, subscription_id: sub.id });
 	} catch (error) {
-		console.error('Manual subscription activation failed:', error);
-		res.status(500).json({ error: 'Failed to activate subscription', details: error.message });
+		console.error('Subscription activation failed:', error);
+		res.status(500).json({ error: 'Failed to activate subscription' });
 	}
 };
 
@@ -1895,8 +1908,11 @@ async function handleSubscriptionActivated(resource, pool) {
 				// Create the booking
 				const bookingData = {
 					appointment_type: 'intensive_mentorship',
-					full_name: metadata.full_name || 'Subscription User',
-					email: metadata.email || 'unknown@email.com',
+					full_name:
+						metadata.full_name ||
+						[resource.subscriber?.name?.given_name, resource.subscriber?.name?.surname].filter(Boolean).join(' ') ||
+						'Subscription User',
+					email: metadata.email || resource.subscriber?.email_address || 'unknown@email.com',
 					phone_number: metadata.phone_number || null,
 					start_time: metadata.start_time || new Date().toISOString(),
 					end_time: metadata.end_time || new Date(Date.now() + 60 * 60 * 1000).toISOString(),
@@ -1941,7 +1957,7 @@ async function handleSubscriptionCancelled(resource, pool) {
 	try {
 		const subscriptionId = resource.id;
 		
-		// Update subscription status
+		// Cancelled: no more renewals. current_period_end (the paid-through date) is kept.
 		const updateSql = `
 			UPDATE subscriptions 
 			SET status = 'cancelled', cancel_at_period_end = true, updated_at = CURRENT_TIMESTAMP
@@ -1954,21 +1970,22 @@ async function handleSubscriptionCancelled(resource, pool) {
 	}
 }
 
-async function handleSubscriptionPaymentCompleted(resource, pool) {
+/** A renewal or other change to an active subscription: copy PayPal's dates and status */
+async function handleSubscriptionPaymentCompleted(sub, pool) {
 	try {
-		const subscriptionId = resource.billing_agreement_id;
-		
-		// Update next billing date
-		const updateSql = `
-			UPDATE subscriptions 
-			SET 
-				current_period_start = current_period_end,
-				current_period_end = current_period_end + INTERVAL '1 month',
-				updated_at = CURRENT_TIMESTAMP
-			WHERE paypal_subscription_id = $1
-		`;
-		await pool.query(updateSql, [subscriptionId]);
-		
+		await pool.query(
+			`UPDATE subscriptions SET
+			   status = 'active',
+			   current_period_start = COALESCE($2, current_period_start),
+			   current_period_end = COALESCE($3, current_period_end),
+			   updated_at = CURRENT_TIMESTAMP
+			 WHERE paypal_subscription_id = $1`,
+			[
+				sub.id,
+				sub.billing_info?.last_payment?.time ? new Date(sub.billing_info.last_payment.time) : null,
+				sub.billing_info?.next_billing_time ? new Date(sub.billing_info.next_billing_time) : null,
+			]
+		);
 	} catch (error) {
 		console.error('Error handling subscription payment completion:', error);
 	}
@@ -1976,7 +1993,7 @@ async function handleSubscriptionPaymentCompleted(resource, pool) {
 
 async function handleSubscriptionPaymentFailed(resource, pool) {
 	try {
-		const subscriptionId = resource.billing_agreement_id;
+		const subscriptionId = resource.id;
 		
 		if (!subscriptionId) {
 			console.error('No subscription ID found in payment failure event');
@@ -2014,31 +2031,59 @@ async function handleSubscriptionPaymentFailed(resource, pool) {
  */
 async function handlePayPalEvent(event, pool) {
 	const eventType = event.event_type || event.type;
-	const resource = event.resource;
+	let resource = event.resource;
 
-	if (!resource) {
+	if (!resource || !eventType) {
 		return;
 	}
 
-	// Handle subscription events
-	if (eventType === 'BILLING.SUBSCRIPTION.ACTIVATED') {
-		await handleSubscriptionActivated(resource, pool);
+	// Subscriptions: read the subscription from PayPal and act on that
+	if (eventType.startsWith('BILLING.SUBSCRIPTION.') || eventType.startsWith('PAYMENT.SALE.')) {
+		const subscriptionId = eventType.startsWith('PAYMENT.SALE.') ? resource.billing_agreement_id : resource.id;
+		if (!subscriptionId) return;
+		const sub = await getPayPalSubscription(subscriptionId);
+		if (!sub) {
+			console.error(`PayPal ${eventType}: subscription ${subscriptionId} not found at PayPal; ignored`);
+			return;
+		}
+		if (await handlePayPalMembershipSubscription(sub, pool)) return;
+
+		// Intensive Mentorship
+		if (sub.status === 'ACTIVE') {
+			const known = await pool.query('SELECT 1 FROM subscriptions WHERE paypal_subscription_id = $1', [sub.id]);
+			if (!known.rowCount) {
+				await handleSubscriptionActivated(sub, pool);
+			} else if (eventType === 'BILLING.SUBSCRIPTION.PAYMENT.FAILED') {
+				await handleSubscriptionPaymentFailed(sub, pool);
+			} else {
+				await handleSubscriptionPaymentCompleted(sub, pool);
+			}
+		} else if (sub.status === 'CANCELLED') {
+			await handleSubscriptionCancelled(sub, pool);
+		} else if (sub.status === 'SUSPENDED' || sub.status === 'EXPIRED') {
+			await pool.query(
+				'UPDATE subscriptions SET status = $2, updated_at = CURRENT_TIMESTAMP WHERE paypal_subscription_id = $1',
+				[sub.id, sub.status.toLowerCase()]
+			);
+		}
 		return;
 	}
 
-	if (eventType === 'BILLING.SUBSCRIPTION.CANCELLED') {
-		await handleSubscriptionCancelled(resource, pool);
-		return;
-	}
-
-	if (eventType === 'BILLING.SUBSCRIPTION.PAYMENT.COMPLETED') {
-		await handleSubscriptionPaymentCompleted(resource, pool);
-		return;
-	}
-
-	if (eventType === 'BILLING.SUBSCRIPTION.PAYMENT.FAILED') {
-		await handleSubscriptionPaymentFailed(resource, pool);
-		return;
+	// Payments: re-read the order or capture from PayPal; only completed ones count
+	if (eventType === 'CHECKOUT.ORDER.COMPLETED') {
+		const order = await getPayPalOrder(resource.id);
+		if (!order || order.status !== 'COMPLETED') {
+			console.error(`PayPal ${eventType}: order ${resource.id} is not completed at PayPal; ignored`);
+			return;
+		}
+		resource = order;
+	} else if (eventType === 'PAYMENT.CAPTURE.COMPLETED') {
+		const capture = await getPayPalCapture(resource.id);
+		if (!capture || capture.status !== 'COMPLETED') {
+			console.error(`PayPal ${eventType}: capture ${resource.id} is not completed at PayPal; ignored`);
+			return;
+		}
+		resource = capture;
 	}
 
 	if (
@@ -2313,11 +2358,11 @@ const paypal_route = (app) => {
 	// Public routes
 	app.post('/paypal/create-qa-checkout', createQACheckout); // Q&A checkout can be used by guests
 	app.post('/paypal/create-subscription', createSubscription); // Intensive mentorship subscription creation
-	app.post('/paypal/setup-subscription-plan', setupSubscriptionPlan); // Setup subscription plan (run once)
+	app.post('/paypal/setup-subscription-plan', authenticationToken, requireAdmin, setupSubscriptionPlan); // Setup subscription plan (run once, admins)
 	app.post('/paypal/create-shop-checkout', createShopCheckout); // Shop checkout for public purchases
 	app.post('/paypal/create-class-checkout', createClassCheckout); // Class fee checkout for guests (pay what you can)
 	app.post('/paypal/create-reunion-checkout', createReunionCheckout); // Reunion deposit checkout for guests (fixed $600)
-	app.post('/paypal/manual-subscription-activate', manualSubscriptionActivate); // Manual subscription activation for testing
+	app.post('/paypal/manual-subscription-activate', authenticationToken, manualSubscriptionActivate); // Activation on return from PayPal (checked with PayPal)
 	app.get('/paypal/shop-download/:orderId', shopDownload); // Public download after shop purchase
 	app.get('/paypal/shop-info/:orderId', shopInfo); // Get resource info without download
 	app.post('/paypal/capture/:orderId', captureOrder); // Capture order after approval

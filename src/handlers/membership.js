@@ -1,0 +1,326 @@
+const Stripe = require('stripe');
+const { MembershipStore, KIND, LIVE, paypalMembershipUser } = require('../models/membership');
+const { StripeCustomerStore } = require('../models/stripe');
+const { authenticationToken, requireAdmin, optionalAuth } = require('../middleware/auth');
+const { PAYPAL_BASE_URL, getPayPalAccessToken, getPayPalSubscription } = require('../utilis/paypalApi');
+
+/**
+ * Series membership: join (Stripe or PayPal), confirm on return, cancel,
+ * and the admin settings. Webhooks from both providers hand membership
+ * events to handleStripeMembershipEvent / handlePayPalMembershipSubscription.
+ */
+
+const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
+const SITE_URL = () => (process.env.FRONTEND_URL || 'https://www.jingwupai.org').replace(/\/$/, '');
+const PRODUCT_NAME = 'Jing Wu Series Membership';
+
+class MembershipError extends Error {
+	constructor(message, status = 400) {
+		super(message);
+		this.status = status;
+	}
+}
+
+const fail = (res, err, what) => {
+	if (err.status && err.status < 500) return res.status(err.status).json({ error: err.message });
+	console.error(`Membership: could not ${what}:`, err.message);
+	return res.status(500).json({ error: `Could not ${what}. Please try again.` });
+};
+
+/** What the dashboard and Series page need about someone's membership */
+const summary = (row) =>
+	row && {
+		status: row.status,
+		has_access: !!row.has_access,
+		provider: row.paypal_subscription_id ? 'paypal' : 'stripe',
+		current_period_end: row.current_period_end,
+		cancel_at_period_end: !!row.cancel_at_period_end,
+		price_cents: row.price_cents,
+	};
+
+/* ─── PayPal plan: one per price, made when first needed ─── */
+
+const paypalApi = async (path, { method = 'GET', body } = {}) => {
+	const token = await getPayPalAccessToken();
+	const response = await fetch(`${PAYPAL_BASE_URL}${path}`, {
+		method,
+		headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+		body: body ? JSON.stringify(body) : undefined,
+	});
+	const text = await response.text();
+	const data = text ? JSON.parse(text) : {};
+	if (!response.ok) throw new Error(data.message || data.error_description || `PayPal error ${response.status}`);
+	return data;
+};
+
+/** The PayPal plan for the current price (a new plan when the price changes; current members keep theirs) */
+const paypalPlanFor = async (store, priceCents) => {
+	const saved = JSON.parse((await store.getSetting('membership_paypal_plan')) || 'null');
+	if (saved && saved.price_cents === priceCents && saved.base === PAYPAL_BASE_URL) return saved.id;
+
+	let productId = saved?.base === PAYPAL_BASE_URL ? saved.product_id : null;
+	if (!productId) {
+		const product = await paypalApi('/v1/catalogs/products', {
+			method: 'POST',
+			body: { name: PRODUCT_NAME, description: 'Monthly access to every Jing Wu Series', type: 'SERVICE', category: 'EDUCATIONAL_AND_TEXTBOOKS' },
+		});
+		productId = product.id;
+	}
+	const plan = await paypalApi('/v1/billing/plans', {
+		method: 'POST',
+		body: {
+			product_id: productId,
+			name: `${PRODUCT_NAME} – $${(priceCents / 100).toFixed(2)}/month`,
+			status: 'ACTIVE',
+			billing_cycles: [
+				{
+					frequency: { interval_unit: 'MONTH', interval_count: 1 },
+					tenure_type: 'REGULAR',
+					sequence: 1,
+					total_cycles: 0,
+					pricing_scheme: { fixed_price: { value: (priceCents / 100).toFixed(2), currency_code: 'USD' } },
+				},
+			],
+			payment_preferences: { auto_bill_outstanding: true, payment_failure_threshold: 2 },
+		},
+	});
+	await store.setSetting(
+		'membership_paypal_plan',
+		JSON.stringify({ id: plan.id, product_id: productId, price_cents: priceCents, base: PAYPAL_BASE_URL }),
+		'PayPal plan for the Series membership (made automatically)'
+	);
+	return plan.id;
+};
+
+/* ─── Webhook hand-offs ─── */
+
+/** A subscription with its latest invoice, so a first payment still clearing gives no access yet */
+const retrieveSub = (id) => stripe.subscriptions.retrieve(id, { expand: ['latest_invoice'] });
+
+/**
+ * A verified Stripe event: handles it and returns true when it is about a
+ * membership, so the general subscription code leaves it alone.
+ */
+const handleStripeMembershipEvent = async (event, pool) => {
+	const obj = event?.data?.object || {};
+	const store = new MembershipStore(pool);
+	if (event.type === 'checkout.session.completed' && obj.metadata?.kind === KIND) {
+		if (obj.subscription) await store.recordStripe(await retrieveSub(obj.subscription));
+		return true;
+	}
+	if (event.type.startsWith('customer.subscription.') && obj.metadata?.kind === KIND) {
+		// Re-read it: events can arrive out of order
+		await store.recordStripe(await retrieveSub(obj.id));
+		return true;
+	}
+	// Invoices: a payment that cleared (or failed) after the checkout
+	if (event.type.startsWith('invoice.')) {
+		const details = obj.parent?.subscription_details || obj.subscription_details || {};
+		const subId = details.subscription || obj.subscription;
+		if (details.metadata?.kind === KIND && subId) {
+			await store.recordStripe(await retrieveSub(typeof subId === 'string' ? subId : subId.id));
+			return true;
+		}
+	}
+	return false;
+};
+
+/** A PayPal subscription fetched from PayPal: records it if it is a membership; returns true if so */
+const handlePayPalMembershipSubscription = async (sub, pool) => {
+	if (!paypalMembershipUser(sub)) return false;
+	await new MembershipStore(pool).recordPayPal(sub);
+	return true;
+};
+
+/* ─── Routes ─── */
+
+const membership_route = (app) => {
+	const pool = app.locals.pool;
+	const store = new MembershipStore(pool);
+
+	// Runs out memberships whose paid month ended and enrolls members in newly published Series
+	if (process.env.NODE_ENV !== 'test') {
+		const sweep = () => store.syncAll().catch((err) => console.error('Membership sweep failed:', err.message));
+		setTimeout(sweep, 60 * 1000).unref();
+		setInterval(sweep, 60 * 60 * 1000).unref();
+	}
+
+	/** GET /membership: price, whether it's open, and the signed-in student's membership */
+	app.get('/membership', optionalAuth, async (req, res) => {
+		try {
+			const settings = await store.settings();
+			const row = req.user?.id ? await store.current(req.user.id) : null;
+			return res.json({
+				available: settings.available,
+				price_cents: settings.price_cents,
+				membership: summary(row),
+			});
+		} catch (err) {
+			return fail(res, err, 'load the membership');
+		}
+	});
+
+	/** POST /membership/checkout { provider: 'stripe' | 'paypal' } -> { url } */
+	app.post('/membership/checkout', authenticationToken, async (req, res) => {
+		try {
+			const provider = req.body?.provider === 'paypal' ? 'paypal' : 'stripe';
+			const settings = await store.settings();
+			if (!settings.available) throw new MembershipError('The membership is not open yet.', 409);
+			const current = await store.current(req.user.id);
+			if (current && LIVE.includes(current.status)) {
+				throw new MembershipError('You already have a membership.', 409);
+			}
+			const user = (await pool.query('SELECT id, name, email FROM users WHERE id = $1', [req.user.id])).rows[0];
+			if (!user) throw new MembershipError('Account not found', 404);
+
+			if (provider === 'stripe') {
+				const customers = new StripeCustomerStore(pool);
+				let customer = await customers.findByUserId(user.id);
+				if (!customer) {
+					const created = await stripe.customers.create({ email: user.email, name: user.name, metadata: { userId: String(user.id) } });
+					customer = await customers.create({ userId: user.id, customerId: created.id });
+				}
+				const meta = { kind: KIND, user_id: String(user.id) };
+				const session = await stripe.checkout.sessions.create({
+					mode: 'subscription',
+					customer: customer.customer_id,
+					// Cards only (Apple Pay and Link run on cards): bank payments take
+					// days to clear and would open the Series before the money arrives
+					payment_method_types: ['card'],
+					line_items: [
+						{
+							quantity: 1,
+							price_data: {
+								currency: 'usd',
+								unit_amount: settings.price_cents,
+								recurring: { interval: 'month' },
+								product_data: { name: PRODUCT_NAME, description: 'Monthly access to every Series. Cancel anytime.' },
+							},
+						},
+					],
+					allow_promotion_codes: true,
+					metadata: meta,
+					subscription_data: { metadata: meta },
+					success_url: `${SITE_URL()}/app/membership/welcome?provider=stripe&session_id={CHECKOUT_SESSION_ID}`,
+					cancel_url: `${SITE_URL()}/app/series?membership=cancelled`,
+				});
+				return res.json({ url: session.url });
+			}
+
+			const planId = await paypalPlanFor(store, settings.price_cents);
+			const [given, ...rest] = String(user.name || '').trim().split(/\s+/);
+			const sub = await paypalApi('/v1/billing/subscriptions', {
+				method: 'POST',
+				body: {
+					plan_id: planId,
+					custom_id: JSON.stringify({ t: 'sm', u: String(user.id) }),
+					subscriber: { name: { given_name: given || 'Member', surname: rest.join(' ') || undefined }, email_address: user.email },
+					application_context: {
+						brand_name: 'Jing Wu Foundation',
+						shipping_preference: 'NO_SHIPPING',
+						user_action: 'SUBSCRIBE_NOW',
+						return_url: `${SITE_URL()}/app/membership/welcome?provider=paypal`,
+						cancel_url: `${SITE_URL()}/app/series?membership=cancelled`,
+					},
+				},
+			});
+			const url = sub.links?.find((l) => l.rel === 'approve')?.href;
+			if (!url) throw new Error('PayPal returned no approval link');
+			return res.json({ url });
+		} catch (err) {
+			return fail(res, err, 'start the membership checkout');
+		}
+	});
+
+	/**
+	 * POST /membership/confirm { session_id } (Stripe) or { subscription_id } (PayPal):
+	 * the payment page's return. Reads the subscription from the provider, so
+	 * access doesn't wait on the webhook and can't be claimed with a made-up id.
+	 */
+	app.post('/membership/confirm', authenticationToken, async (req, res) => {
+		try {
+			const { session_id, subscription_id } = req.body || {};
+			if (session_id) {
+				const session = await stripe.checkout.sessions.retrieve(String(session_id)).catch(() => null);
+				if (!session || session.metadata?.kind !== KIND || session.metadata?.user_id !== String(req.user.id)) {
+					throw new MembershipError('That checkout is not your membership.', 404);
+				}
+				if (session.subscription) {
+					await store.recordStripe(await retrieveSub(session.subscription));
+				}
+			} else if (subscription_id) {
+				const sub = await getPayPalSubscription(String(subscription_id));
+				if (!sub || paypalMembershipUser(sub) !== Number(req.user.id)) {
+					throw new MembershipError('That subscription is not your membership.', 404);
+				}
+				await store.recordPayPal(sub);
+			} else {
+				throw new MembershipError('session_id or subscription_id is required');
+			}
+			return res.json({ membership: summary(await store.current(req.user.id)) });
+		} catch (err) {
+			return fail(res, err, 'confirm the membership');
+		}
+	});
+
+	/** POST /membership/cancel: stops renewal; access lasts to the end of the paid month */
+	app.post('/membership/cancel', authenticationToken, async (req, res) => {
+		try {
+			const row = await store.current(req.user.id);
+			if (!row || !LIVE.includes(row.status)) throw new MembershipError('You have no membership to cancel.', 404);
+			if (row.stripe_subscription_id) {
+				await store.recordStripe(
+					await stripe.subscriptions.update(row.stripe_subscription_id, { cancel_at_period_end: true, expand: ['latest_invoice'] })
+				);
+			} else {
+				await paypalApi(`/v1/billing/subscriptions/${row.paypal_subscription_id}/cancel`, {
+					method: 'POST',
+					body: { reason: 'Cancelled by the member' },
+				});
+				const sub = await getPayPalSubscription(row.paypal_subscription_id);
+				if (sub) await store.recordPayPal(sub);
+			}
+			return res.json({ membership: summary(await store.current(req.user.id)) });
+		} catch (err) {
+			return fail(res, err, 'cancel the membership');
+		}
+	});
+
+	/** POST /membership/resume: undo a cancellation before the month ends (Stripe only; PayPal can't) */
+	app.post('/membership/resume', authenticationToken, async (req, res) => {
+		try {
+			const row = await store.current(req.user.id);
+			if (!row?.stripe_subscription_id || !row.cancel_at_period_end || !LIVE.includes(row.status)) {
+				throw new MembershipError('There is no cancelled membership to resume. You can join again from the Series page.', 409);
+			}
+			await store.recordStripe(
+				await stripe.subscriptions.update(row.stripe_subscription_id, { cancel_at_period_end: false, expand: ['latest_invoice'] })
+			);
+			return res.json({ membership: summary(await store.current(req.user.id)) });
+		} catch (err) {
+			return fail(res, err, 'resume the membership');
+		}
+	});
+
+	/* Admin */
+
+	app.get('/admin/membership', authenticationToken, requireAdmin, async (req, res) => {
+		try {
+			return res.json({ ...(await store.settings()), members: await store.members() });
+		} catch (err) {
+			return fail(res, err, 'load the membership');
+		}
+	});
+
+	/** PUT /admin/membership { enabled?, price_cents? } — a new price applies to new members only */
+	app.put('/admin/membership', authenticationToken, requireAdmin, async (req, res) => {
+		try {
+			const { enabled, price_cents } = req.body || {};
+			return res.json(await store.saveSettings({ enabled, price_cents }));
+		} catch (err) {
+			return fail(res, err, 'save the membership settings');
+		}
+	});
+};
+
+module.exports = { membership_route, handleStripeMembershipEvent, handlePayPalMembershipSubscription };

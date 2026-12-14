@@ -146,10 +146,12 @@ class OrderStore {
 			const { regular_price: coursePrice, title: courseTitle } =
 				courseRes.rows[0];
 
-			// Check if user is currently enrolled in this course
+			// Check if user is currently enrolled in this course (a paused
+			// enrollment from a Series membership that ended doesn't count:
+			// buying the Series makes it theirs)
 			const enrollmentSql = `
         SELECT id FROM user_courses 
-        WHERE user_id = $1 AND course_id = $2
+        WHERE user_id = $1 AND course_id = $2 AND (is_active OR NOT granted_by_membership)
       `;
 			const enrollmentRes = await client.query(enrollmentSql, [
 				order.user_id,

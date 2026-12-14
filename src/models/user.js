@@ -318,14 +318,20 @@ class UserStore {
 				stack: new Error().stack
 			});
 			
+			// An enrollment the Series membership gave becomes a direct one
 			const sql = `
         INSERT INTO user_courses (user_id, course_id, start_date, progress, is_active) 
-        VALUES ($1, $2, $3, $4, $5) RETURNING *
+        VALUES ($1, $2, $3, $4, $5)
+        ON CONFLICT (user_id, course_id) DO UPDATE
+          SET is_active = true, granted_by_membership = false, updated_at = CURRENT_TIMESTAMP
+          WHERE user_courses.granted_by_membership
+        RETURNING *
       `;
 
 			const client = await this.pool.connect();
 			const res = await client.query(sql, [userId, courseId, startDate, 0, true]);
 			client.release();
+			if (!res.rows[0]) throw new Error('User is already enrolled in this course');
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not enroll user in course: ${error}`);
@@ -346,6 +352,16 @@ class UserStore {
 		} catch (error) {
 			throw new Error(`Could not check enrollment: ${error}`);
 		}
+	}
+
+	/** Enrolled other than through a Series membership that has ended (active, or bought/given directly) */
+	async hasOwnEnrollment(userId, courseId) {
+		const res = await this.pool.query(
+			`SELECT 1 FROM user_courses
+			 WHERE user_id = $1 AND course_id = $2 AND (is_active OR NOT granted_by_membership)`,
+			[userId, courseId]
+		);
+		return res.rowCount > 0;
 	}
 
 	async isUserEnrolledAny(userId, courseId) {
