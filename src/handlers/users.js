@@ -3,6 +3,7 @@ const { handleInviteSignup } = require('./playlists');
 const { UserStore, handleUserErrors } = require('../models/user');
 const { CourseStore } = require('../models/course');
 const { MembershipStore } = require('../models/membership');
+const { cancelMembershipsForDeletedAccount } = require('./membership');
 const { generateToken } = require('../middleware/auth');
 const { TermsOfServiceStore } = require('../models/termsOfService');
 const { auditInfo } = require('./termsOfService');
@@ -253,6 +254,8 @@ const users_route = (app) => {
 			}
 
 			// Delete the user from database
+			// Stop any Series membership billing first
+			await cancelMembershipsForDeletedAccount(pool, parseInt(req.params.id));
 			const deletedUser = await store.delete(parseInt(req.params.id));
 
 			// Clean up Cloudinary avatar if it exists

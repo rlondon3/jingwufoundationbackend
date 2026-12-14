@@ -167,6 +167,9 @@ class MembershipStore {
 
 	/** Record a membership's latest state; returns the row */
 	async record({ userId, provider, providerId, status, periodStart, periodEnd, cancelAtPeriodEnd, priceCents }) {
+		// The account was deleted (its memberships were cancelled then): nothing to record
+		const exists = await this.pool.query('SELECT 1 FROM users WHERE id = $1', [userId]);
+		if (!exists.rowCount) return null;
 		const column = provider === 'paypal' ? 'paypal_subscription_id' : 'stripe_subscription_id';
 		const res = await this.pool.query(
 			`INSERT INTO subscriptions (user_id, ${column}, subscription_type, status, current_period_start,

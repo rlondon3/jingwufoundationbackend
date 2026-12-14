@@ -157,6 +157,36 @@ const refreshOverdue = async (pool) => {
 	return rows.length;
 };
 
+/**
+ * Stop billing before an account is deleted: cancels the user's live
+ * memberships at Stripe/PayPal right away. Errors are logged, not thrown,
+ * so deleting the account still goes ahead.
+ */
+const cancelMembershipsForDeletedAccount = async (pool, userId) => {
+	const rows = (
+		await pool.query(
+			`SELECT stripe_subscription_id, paypal_subscription_id FROM subscriptions
+			 WHERE user_id = $1 AND subscription_type = $2 AND status = ANY($3)`,
+			[userId, KIND, [...LIVE, 'incomplete']]
+		)
+	).rows;
+	for (const row of rows) {
+		try {
+			if (row.stripe_subscription_id) {
+				await stripe.subscriptions.cancel(row.stripe_subscription_id);
+			} else if (row.paypal_subscription_id) {
+				await paypalApi(`/v1/billing/subscriptions/${row.paypal_subscription_id}/cancel`, {
+					method: 'POST',
+					body: { reason: 'Account deleted' },
+				});
+			}
+		} catch (err) {
+			console.error(`Could not cancel membership for deleted account ${userId}:`, err.message);
+		}
+	}
+	return rows.length;
+};
+
 /* ─── Routes ─── */
 
 const membership_route = (app) => {
@@ -353,4 +383,10 @@ const membership_route = (app) => {
 	});
 };
 
-module.exports = { membership_route, handleStripeMembershipEvent, handlePayPalMembershipSubscription, refreshOverdue };
+module.exports = {
+	membership_route,
+	handleStripeMembershipEvent,
+	handlePayPalMembershipSubscription,
+	refreshOverdue,
+	cancelMembershipsForDeletedAccount,
+};
