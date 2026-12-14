@@ -7,6 +7,7 @@ const { cancelMembershipsForDeletedAccount } = require('./membership');
 const { generateToken } = require('../middleware/auth');
 const { TermsOfServiceStore } = require('../models/termsOfService');
 const { auditInfo } = require('./termsOfService');
+const { sendPlatformWelcome } = require('../utilis/platformWelcome');
 
 // Never send password hashes to the client
 const withoutPassword = ({ password, ...user }) => user;
@@ -167,6 +168,10 @@ const users_route = (app) => {
 			if (req.body.invite_code) {
 				await handleInviteSignup(req.app.locals.pool, newUser, String(req.body.invite_code));
 			}
+
+			// Welcome email (with any launch code that's on for platform sign-ups).
+			// In the background: an email problem must never fail a sign-up.
+			setImmediate(() => sendPlatformWelcome(req.app.locals.pool, newUser));
 
 			// Generate JWT token
 			const token = generateToken(newUser);

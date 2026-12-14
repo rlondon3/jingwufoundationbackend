@@ -16,7 +16,11 @@ const {
 	GIFT_IP_WINDOW_DAYS,
 } = require('../utilis/newsletterGift');
 const { rateLimit, clientIp } = require('../utilis/rateLimit');
-const { claimLaunchCode, releaseLaunchCode } = require('../utilis/courseLaunchCode');
+const {
+	claimLaunchCode,
+	releaseLaunchCode,
+	anyNewsletterLaunchCode,
+} = require('../utilis/courseLaunchCode');
 const { emailSchema } = require('./shopPurchases');
 
 /**
@@ -503,7 +507,9 @@ const subscribe = async (req, res) => {
 			return ok();
 		}
 
-		const gift = await giftForSignup(req, pool, email);
+		// Never both a discount and the free ebook (the admin switches already
+		// prevent it; this is the backstop)
+		const gift = launch ? null : await giftForSignup(req, pool, email);
 		if (!gift) {
 			await sendPlainWelcome(req, pool, email, { id: null, email }, false, launch);
 			return ok();
@@ -587,6 +593,13 @@ const giftSettings = async (req, res) => {
 					 ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = CURRENT_TIMESTAMP`,
 					[key, String(value)]
 				);
+			// New subscribers get either the ebook or a course discount, never both
+			if (enabled === true && (await anyNewsletterLaunchCode(pool))) {
+				return res.status(409).json({
+					error:
+						'A course launch code is set to go to newsletter sign-ups. Turn that off in Coupon Management first: new subscribers get either the ebook or a discount, never both.',
+				});
+			}
 			if (enabled !== undefined) await save('newsletter_gift_enabled', enabled);
 			if (limit !== undefined) await save('newsletter_gift_limit', limit);
 		}

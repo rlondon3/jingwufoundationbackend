@@ -2,6 +2,8 @@
 require('dotenv').config();
 const { CouponStore } = require('../models/coupon');
 const { authenticationToken, requireAdmin } = require('../middleware/auth');
+const { listLaunchCodes, setLaunchChannels } = require('../utilis/courseLaunchCode');
+const { getGiftOffer } = require('../utilis/newsletterGift');
 
 /**
  * Coupon Handlers - All business logic for coupon operations
@@ -160,6 +162,48 @@ const deleteCoupon = async (req, res) => {
 /**
  * Coupon route handler - manages all coupon-related endpoints
  */
+// ========================
+// SIGN-UP (LAUNCH) CODES
+// ========================
+
+/**
+ * Course launch codes and where they're emailed, plus whether the
+ * newsletter's free ebook is on (the two never go out together)
+ * GET /coupons/admin/launch-codes
+ */
+const getLaunchCodes = async (req, res) => {
+	try {
+		const pool = req.app.locals.pool;
+		const [codes, gift] = await Promise.all([listLaunchCodes(pool), getGiftOffer(pool)]);
+		return res.status(200).json({ codes, newsletter_gift_enabled: gift.enabled });
+	} catch (error) {
+		console.error('Get launch codes error:', error);
+		return res.status(500).json({ error: 'Failed to load sign-up codes' });
+	}
+};
+
+/**
+ * Turn a launch code on or off for newsletter / platform sign-ups
+ * PUT /coupons/admin/launch-codes/:courseId  { send_to_newsletter?, send_to_platform? }
+ */
+const updateLaunchCode = async (req, res) => {
+	try {
+		const courseId = parseInt(req.params.courseId, 10);
+		const { send_to_newsletter: newsletter, send_to_platform: platform } = req.body || {};
+		const bad = [newsletter, platform].some((v) => v !== undefined && typeof v !== 'boolean');
+		if (!Number.isInteger(courseId) || bad || (newsletter === undefined && platform === undefined)) {
+			return res.status(400).json({ error: 'Send send_to_newsletter and/or send_to_platform as true or false' });
+		}
+		const result = await setLaunchChannels(req.app.locals.pool, courseId, { newsletter, platform });
+		if (!result) return res.status(404).json({ error: 'That course has no launch code' });
+		if (result.error) return res.status(409).json({ error: result.error });
+		return getLaunchCodes(req, res);
+	} catch (error) {
+		console.error('Update launch code error:', error);
+		return res.status(500).json({ error: 'Failed to update the sign-up code' });
+	}
+};
+
 const coupon_route = (app) => {
 	// Public routes
 	app.get('/coupons/active', getActiveCoupons);
@@ -167,6 +211,9 @@ const coupon_route = (app) => {
 	
 	// Admin routes (protected)
 	app.get('/coupons/admin/all', authenticationToken, requireAdmin, getAllCoupons);
+	// Before /coupons/admin/:id, which would otherwise take "launch-codes" as an id
+	app.get('/coupons/admin/launch-codes', authenticationToken, requireAdmin, getLaunchCodes);
+	app.put('/coupons/admin/launch-codes/:courseId', authenticationToken, requireAdmin, updateLaunchCode);
 	app.get('/coupons/admin/:id', authenticationToken, requireAdmin, getCoupon);
 	app.post('/coupons/admin/create', authenticationToken, requireAdmin, createCoupon);
 	app.put('/coupons/admin/:id', authenticationToken, requireAdmin, updateCoupon);
