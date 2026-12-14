@@ -12,7 +12,7 @@ const { PAYPAL_BASE_URL, getPayPalAccessToken, getPayPalSubscription } = require
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 const SITE_URL = () => (process.env.FRONTEND_URL || 'https://www.jingwupai.org').replace(/\/$/, '');
-const PRODUCT_NAME = 'Jing Wu Series Membership';
+const PRODUCT_NAME = 'Jing Wu Series Pass';
 
 class MembershipError extends Error {
 	constructor(message, status = 400) {
@@ -56,9 +56,10 @@ const paypalApi = async (path, { method = 'GET', body } = {}) => {
 /** The PayPal plan for the current price (a new plan when the price changes; current members keep theirs) */
 const paypalPlanFor = async (store, priceCents) => {
 	const saved = JSON.parse((await store.getSetting('membership_paypal_plan')) || 'null');
-	if (saved && saved.price_cents === priceCents && saved.base === PAYPAL_BASE_URL) return saved.id;
+	const same = saved && saved.base === PAYPAL_BASE_URL && saved.name === PRODUCT_NAME;
+	if (same && saved.price_cents === priceCents) return saved.id;
 
-	let productId = saved?.base === PAYPAL_BASE_URL ? saved.product_id : null;
+	let productId = same ? saved.product_id : null;
 	if (!productId) {
 		const product = await paypalApi('/v1/catalogs/products', {
 			method: 'POST',
@@ -86,8 +87,8 @@ const paypalPlanFor = async (store, priceCents) => {
 	});
 	await store.setSetting(
 		'membership_paypal_plan',
-		JSON.stringify({ id: plan.id, product_id: productId, price_cents: priceCents, base: PAYPAL_BASE_URL }),
-		'PayPal plan for the Series membership (made automatically)'
+		JSON.stringify({ id: plan.id, product_id: productId, price_cents: priceCents, base: PAYPAL_BASE_URL, name: PRODUCT_NAME }),
+		'PayPal plan for the Series Pass (made automatically)'
 	);
 	return plan.id;
 };
@@ -225,10 +226,10 @@ const membership_route = (app) => {
 		try {
 			const provider = req.body?.provider === 'paypal' ? 'paypal' : 'stripe';
 			const settings = await store.settings();
-			if (!settings.available) throw new MembershipError('The membership is not open yet.', 409);
+			if (!settings.available) throw new MembershipError('The Series Pass is not open yet.', 409);
 			const current = await store.current(req.user.id);
 			if (current && LIVE.includes(current.status)) {
-				throw new MembershipError('You already have a membership.', 409);
+				throw new MembershipError('You already have a Series Pass.', 409);
 			}
 			const user = (await pool.query('SELECT id, name, email FROM users WHERE id = $1', [req.user.id])).rows[0];
 			if (!user) throw new MembershipError('Account not found', 404);
@@ -274,7 +275,7 @@ const membership_route = (app) => {
 				body: {
 					plan_id: planId,
 					custom_id: JSON.stringify({ t: 'sm', u: String(user.id) }),
-					subscriber: { name: { given_name: given || 'Member', surname: rest.join(' ') || undefined }, email_address: user.email },
+					subscriber: { name: { given_name: given || 'Student', surname: rest.join(' ') || undefined }, email_address: user.email },
 					application_context: {
 						brand_name: 'Jing Wu Foundation',
 						shipping_preference: 'NO_SHIPPING',
@@ -303,7 +304,7 @@ const membership_route = (app) => {
 			if (session_id) {
 				const session = await stripe.checkout.sessions.retrieve(String(session_id)).catch(() => null);
 				if (!session || session.metadata?.kind !== KIND || session.metadata?.user_id !== String(req.user.id)) {
-					throw new MembershipError('That checkout is not your membership.', 404);
+					throw new MembershipError('That checkout is not your Series Pass.', 404);
 				}
 				if (session.subscription) {
 					await store.recordStripe(await retrieveSub(session.subscription));
@@ -311,7 +312,7 @@ const membership_route = (app) => {
 			} else if (subscription_id) {
 				const sub = await getPayPalSubscription(String(subscription_id));
 				if (!sub || paypalMembershipUser(sub) !== Number(req.user.id)) {
-					throw new MembershipError('That subscription is not your membership.', 404);
+					throw new MembershipError('That subscription is not your Series Pass.', 404);
 				}
 				await store.recordPayPal(sub);
 			} else {
@@ -327,7 +328,7 @@ const membership_route = (app) => {
 	app.post('/membership/cancel', authenticationToken, async (req, res) => {
 		try {
 			const row = await store.current(req.user.id);
-			if (!row || !LIVE.includes(row.status)) throw new MembershipError('You have no membership to cancel.', 404);
+			if (!row || !LIVE.includes(row.status)) throw new MembershipError('You have no Series Pass to cancel.', 404);
 			if (row.stripe_subscription_id) {
 				await store.recordStripe(
 					await stripe.subscriptions.update(row.stripe_subscription_id, { cancel_at_period_end: true, expand: ['latest_invoice'] })
@@ -335,7 +336,7 @@ const membership_route = (app) => {
 			} else {
 				await paypalApi(`/v1/billing/subscriptions/${row.paypal_subscription_id}/cancel`, {
 					method: 'POST',
-					body: { reason: 'Cancelled by the member' },
+					body: { reason: 'Cancelled by the student' },
 				});
 				const sub = await getPayPalSubscription(row.paypal_subscription_id);
 				if (sub) await store.recordPayPal(sub);
@@ -351,7 +352,7 @@ const membership_route = (app) => {
 		try {
 			const row = await store.current(req.user.id);
 			if (!row?.stripe_subscription_id || !row.cancel_at_period_end || !LIVE.includes(row.status)) {
-				throw new MembershipError('There is no cancelled membership to resume. You can join again from the Series page.', 409);
+				throw new MembershipError('There is no cancelled Series Pass to resume. You can get one again from the Series page.', 409);
 			}
 			await store.recordStripe(
 				await stripe.subscriptions.update(row.stripe_subscription_id, { cancel_at_period_end: false, expand: ['latest_invoice'] })

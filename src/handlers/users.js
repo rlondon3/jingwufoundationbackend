@@ -46,9 +46,27 @@ const users_route = (app) => {
 						 ORDER BY u.unlocked_at`
 					)
 				).rows;
-				const members = await new MembershipStore(pool).activeMemberIds();
+				// ...and who has a Series Pass now, with its state for the pill
+				const passes = new Map(
+					(await new MembershipStore(pool).members())
+						.filter((m) => m.has_access)
+						.map((m) => [
+							m.user_id,
+							{
+								state:
+									m.status === 'past_due'
+										? 'payment_failing'
+										: m.cancel_at_period_end || m.status === 'cancelled'
+											? 'ending'
+											: 'active',
+								until: m.current_period_end,
+								provider: m.provider,
+								price_cents: m.price_cents,
+							},
+						])
+				);
 				for (const user of list) {
-					user.is_member = members.has(user.id);
+					user.series_pass = passes.get(user.id) || null;
 					user.unlocked_playlists = unlocks
 						.filter((r) => r.user_id === user.id)
 						.map(({ id, title, unlocked_at }) => ({ id, title, unlocked_at }));

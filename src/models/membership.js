@@ -96,10 +96,10 @@ class MembershipStore {
 			if (!Number.isInteger(cents) || cents < 100 || cents > 100000) {
 				throw Object.assign(new Error('The price must be between $1 and $1,000 a month.'), { status: 400 });
 			}
-			await this.setSetting('membership_price_cents', cents, 'Series membership monthly price, in cents');
+			await this.setSetting('membership_price_cents', cents, 'Series Pass monthly price, in cents');
 		}
 		if (enabled !== undefined) {
-			await this.setSetting('membership_enabled', enabled ? 'true' : 'false', 'Series membership open to new members');
+			await this.setSetting('membership_enabled', enabled ? 'true' : 'false', 'Series Pass open to new students');
 		}
 		return this.settings();
 	}
@@ -193,7 +193,7 @@ class MembershipStore {
 				periodEnd || null,
 				!!cancelAtPeriodEnd,
 				priceCents || 0,
-				JSON.stringify({ description: 'Series membership', provider }),
+				JSON.stringify({ description: 'Series Pass', provider }),
 			]
 		);
 		if (!res.rows[0]) throw new Error(`Subscription ${providerId} belongs to another member`);
@@ -264,15 +264,6 @@ class MembershipStore {
 			[KIND]
 		);
 		return res.rows.sort((a, b) => Number(b.has_access) - Number(a.has_access) || b.created_at - a.created_at);
-	}
-
-	/** user id -> true for everyone whose membership gives access now (for the community list) */
-	async activeMemberIds() {
-		const res = await this.pool.query(
-			`SELECT DISTINCT s.user_id FROM subscriptions s WHERE s.subscription_type = $1 AND ${ACCESS_SQL}`,
-			[KIND]
-		);
-		return new Set(res.rows.map((r) => r.user_id));
 	}
 }
 
