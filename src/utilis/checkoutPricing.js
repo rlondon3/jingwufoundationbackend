@@ -1,3 +1,4 @@
+const { lookupStripeCode } = require('./stripeCoupons');
 /**
  * Prices for logged-in course and add-on checkouts. The browser still sends
  * a price (it shows it), but what is charged always comes from the database,
@@ -29,16 +30,25 @@ const resourcePrice = async (pool, resourceId) => {
 };
 
 /**
- * The valid Stripe coupon behind a code a customer typed: a promotion code
- * ("JINGWU50") or a coupon id, as /stripe/validate-coupon accepts. Null if
- * there is no such coupon or it has expired.
+ * The discount behind a code a customer typed: a promotion code
+ * ("8METHODS") or a coupon id, read from Stripe with the same rules as
+ * everywhere else (the promotion code's own expiry and use limit included,
+ * which Stripe enforces for card payments but PayPal doesn't see). Null if
+ * there is no such code or it can't be used. { percent_off, amount_off
+ * (cents), currency, id }
  */
 const findCoupon = async (stripe, code) => {
 	if (!code) return null;
 	try {
-		const promos = await stripe.promotionCodes.list({ code, active: true, limit: 1 });
-		const coupon = promos.data[0]?.coupon || (await stripe.coupons.retrieve(code));
-		return coupon && coupon.valid ? coupon : null;
+		const found = await lookupStripeCode(code, stripe);
+		if (!found?.valid) return null;
+		return {
+			id: found.coupon_id,
+			valid: true,
+			percent_off: found.percent_off,
+			amount_off: found.amount_off,
+			currency: found.currency,
+		};
 	} catch {
 		return null;
 	}

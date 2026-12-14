@@ -1,3 +1,5 @@
+const { lookupStripeCode, discountText } = require('./stripeCoupons');
+
 /**
  * Launch codes: a discount code an admin sets on a course (usually a Coming
  * soon one), emailed to people who sign up for the newsletter from that
@@ -8,7 +10,7 @@
 /**
  * Codes as typed into Stripe: letters, digits, - and _. Either a promotion
  * code (any case) or a Stripe coupon id (case-sensitive), as checkout
- * accepts both; the coupon list is matched on either.
+ * accepts both. Stripe is asked before a code is emailed.
  */
 const LAUNCH_CODE_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
@@ -69,21 +71,27 @@ const claimLaunchCode = async (pool, source, emailKey, channel = 'newsletter') =
 	const column = CHANNELS[channel];
 	if (!courseId || !column) return null;
 	const course = await pool.query(
-		`SELECT c.id, c.title, k.code, cp.percent_off FROM courses c
+		`SELECT c.id, c.title, k.code FROM courses c
 		 JOIN course_launch_codes k ON k.course_id = c.id
-		 LEFT JOIN LATERAL (
-		   SELECT percent_off, amount_off, redeem_by FROM coupons
-		   WHERE UPPER(code) = UPPER(k.code) OR stripe_coupon_id = k.code
-		   ORDER BY (stripe_coupon_id = k.code) DESC, id DESC LIMIT 1
-		 ) cp ON TRUE
 		 WHERE c.id = $1 AND NOT c.is_series AND (c.is_published OR c.coming_soon)
-		   AND k.${column}
-		   -- don't email a code the coupon list says has expired
-		   AND (cp.redeem_by IS NULL OR cp.redeem_by > NOW())`,
+		   AND k.${column}`,
 		[courseId]
 	);
 	const row = course.rows[0];
 	if (!row) return null;
+	// Only email a code Stripe will accept at checkout. If Stripe can't be
+	// reached, send nothing rather than a code that may not work.
+	let found;
+	try {
+		found = await lookupStripeCode(row.code);
+	} catch (error) {
+		console.error(`Launch code ${row.code}: Stripe lookup failed, not sent:`, error.message);
+		return null;
+	}
+	if (!found?.valid) {
+		console.log(`Launch code ${row.code} not sent: ${found ? found.reason : 'not found in Stripe'}`);
+		return null;
+	}
 	const claimed = await pool.query(
 		`INSERT INTO course_launch_code_emails (course_id, email_key) VALUES ($1, $2)
 		 ON CONFLICT (course_id, email_key) DO UPDATE SET sent_at = CURRENT_TIMESTAMP
@@ -92,10 +100,7 @@ const claimLaunchCode = async (pool, source, emailKey, channel = 'newsletter') =
 		[courseId, emailKey, RESEND_AFTER_MINUTES]
 	);
 	if (!claimed.rows.length) return null;
-	// "50% off" when the code is a percentage coupon in the coupon list.
-	// Fixed amounts aren't named: the coupon form and checkout disagree on
-	// whether they're dollars or cents.
-	const discount = row.percent_off ? `${row.percent_off}% off` : null;
+	const discount = discountText(found);
 	return { courseId, title: row.title, code: row.code, discount };
 };
 
@@ -108,22 +113,16 @@ const releaseLaunchCode = async (pool, courseId, emailKey) => {
 };
 
 /**
- * Admin: every course's launch code with where it's sent, how many inboxes
- * got it, and its discount when the same code is in the coupon list.
+ * Admin: every course's launch code with where it's sent and how many
+ * inboxes got it (the handler adds Stripe's live view of each code).
  */
 const listLaunchCodes = async (pool) => {
 	const res = await pool.query(
 		`SELECT k.course_id, c.title, k.code, c.coming_soon, c.is_published,
 		        k.send_to_newsletter, k.send_to_platform, k.updated_at,
-		        (SELECT COUNT(*) FROM course_launch_code_emails e WHERE e.course_id = k.course_id)::int AS sent_count,
-		        cp.percent_off, cp.amount_off, cp.redeem_by
+		        (SELECT COUNT(*) FROM course_launch_code_emails e WHERE e.course_id = k.course_id)::int AS sent_count
 		 FROM course_launch_codes k
 		 JOIN courses c ON c.id = k.course_id
-		 LEFT JOIN LATERAL (
-		   SELECT percent_off, amount_off, redeem_by FROM coupons
-		   WHERE UPPER(code) = UPPER(k.code) OR stripe_coupon_id = k.code
-		   ORDER BY (stripe_coupon_id = k.code) DESC, id DESC LIMIT 1
-		 ) cp ON TRUE
 		 ORDER BY c.coming_soon DESC, k.updated_at DESC`
 	);
 	return res.rows;

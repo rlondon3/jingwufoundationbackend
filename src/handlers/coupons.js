@@ -4,6 +4,24 @@ const { CouponStore } = require('../models/coupon');
 const { authenticationToken, requireAdmin } = require('../middleware/auth');
 const { listLaunchCodes, setLaunchChannels } = require('../utilis/courseLaunchCode');
 const { getGiftOffer } = require('../utilis/newsletterGift');
+const {
+	lookupStripeCode,
+	discountText,
+	createStripeCode,
+	retireStripeCode,
+} = require('../utilis/stripeCoupons');
+
+/** Stripe's live view of a code, for admin lists; never throws */
+const stripeStatus = async (code) => {
+	try {
+		const found = await lookupStripeCode(code);
+		if (!found) return { found: false };
+		return { found: true, ...found, discount: discountText(found) };
+	} catch (error) {
+		console.error(`Stripe lookup failed for ${code}:`, error.message);
+		return { error: "Couldn't reach Stripe" };
+	}
+};
 
 /**
  * Coupon Handlers - All business logic for coupon operations
@@ -43,10 +61,25 @@ const validateCoupon = async (req, res) => {
 			});
 		}
 
-		const store = new CouponStore(req.app.locals.pool);
-		const result = await store.validateForPayPal(code.trim());
-		
-		return res.status(200).json(result);
+		// Stripe is the source of truth, for PayPal as for card checkout
+		let found;
+		try {
+			found = await lookupStripeCode(code.trim());
+		} catch (stripeError) {
+			console.error('Validate coupon: Stripe lookup failed:', stripeError.message);
+			return res.status(503).json({ valid: false, error: "We couldn't check that code just now. Please try again." });
+		}
+		if (!found) return res.status(200).json({ valid: false, error: 'Invalid coupon code' });
+		if (!found.valid) {
+			return res.status(200).json({ valid: false, error: `This coupon is ${found.reason}` });
+		}
+		return res.status(200).json({
+			valid: true,
+			percent_off: found.percent_off,
+			// cents, as Stripe and every checkout use it
+			amount_off: found.amount_off,
+			currency: found.currency,
+		});
 	} catch (error) {
 		console.error('Validate coupon error:', error);
 		return res.status(500).json({ 
@@ -68,7 +101,8 @@ const getAllCoupons = async (req, res) => {
 	try {
 		const store = new CouponStore(req.app.locals.pool);
 		const coupons = await store.index();
-		return res.status(200).json(coupons);
+		const statuses = await Promise.all(coupons.map((c) => stripeStatus(c.code)));
+		return res.status(200).json(coupons.map((c, i) => ({ ...c, stripe: statuses[i] })));
 	} catch (error) {
 		console.error('Get all coupons error:', error);
 		return res.status(500).json({ error: 'Failed to retrieve coupons' });
@@ -103,8 +137,62 @@ const getCoupon = async (req, res) => {
 const createCoupon = async (req, res) => {
 	try {
 		const store = new CouponStore(req.app.locals.pool);
-		const coupon = await store.create(req.body);
-		return res.status(201).json(coupon);
+		const body = req.body || {};
+		const code = String(body.code || '').trim().toUpperCase();
+		if (!/^[A-Z0-9_-]{3,50}$/.test(code)) {
+			return res.status(400).json({ error: 'Use 3 to 50 letters, digits, - or _ for the code' });
+		}
+		if (await store.getByCode(code)) {
+			return res.status(400).json({ error: 'A coupon with this code already exists' });
+		}
+
+		// Already in Stripe (made there directly): link it, with Stripe's terms
+		const existing = await lookupStripeCode(code);
+		if (existing) {
+			const coupon = await store.create({
+				stripe_coupon_id: existing.coupon_id,
+				code,
+				percent_off: existing.percent_off,
+				amount_off: existing.amount_off,
+				currency: (existing.currency || 'usd').toUpperCase(),
+				duration: existing.duration,
+				max_redemptions: existing.max_redemptions,
+				redeem_by: existing.redeem_by,
+			});
+			return res.status(201).json({ ...coupon, linked: true, stripe: { found: true, ...existing, discount: discountText(existing) } });
+		}
+
+		// New: create it in Stripe first. The form takes dollars; Stripe and
+		// checkout use cents.
+		const amountCents = body.amount_off ? Math.round(Number(body.amount_off) * 100) : null;
+		const terms = {
+			code,
+			percent_off: body.percent_off ? Number(body.percent_off) : null,
+			amount_off: body.percent_off ? null : amountCents,
+			currency: body.currency || 'USD',
+			duration: body.duration,
+			duration_in_months: body.duration_in_months || null,
+			max_redemptions: body.max_redemptions || null,
+			redeem_by: body.redeem_by || null,
+		};
+		if (!terms.percent_off && !terms.amount_off) {
+			return res.status(400).json({ error: 'Enter a percentage or an amount off' });
+		}
+		let stripeIds;
+		try {
+			stripeIds = await createStripeCode(terms);
+		} catch (stripeError) {
+			console.error('Create coupon: Stripe refused:', stripeError.message);
+			return res.status(400).json({ error: `Stripe couldn't create it: ${stripeError.message}` });
+		}
+		try {
+			const coupon = await store.create({ ...terms, stripe_coupon_id: stripeIds.coupon_id });
+			return res.status(201).json(coupon);
+		} catch (dbError) {
+			// Don't leave a live code in Stripe that the site doesn't list
+			await retireStripeCode({ code, stripe_coupon_id: stripeIds.coupon_id }).catch(() => {});
+			throw dbError;
+		}
 	} catch (error) {
 		console.error('Create coupon error:', error);
 		if (error.message.includes('Validation error') || error.message.includes('already exists')) {
@@ -120,15 +208,12 @@ const createCoupon = async (req, res) => {
  */
 const updateCoupon = async (req, res) => {
 	try {
-		const { id } = req.params;
-		const store = new CouponStore(req.app.locals.pool);
-		
-		const coupon = await store.update(id, req.body);
-		if (!coupon) {
-			return res.status(404).json({ error: 'Coupon not found' });
-		}
-		
-		return res.status(200).json(coupon);
+		// Stripe doesn't allow changing a coupon's discount, limits or expiry
+		// once it exists, so neither do we: the list would stop matching
+		// what checkout charges
+		return res.status(400).json({
+			error: "Stripe doesn't allow changing a coupon once it's created. Delete it and create a new one.",
+		});
 	} catch (error) {
 		console.error('Update coupon error:', error);
 		if (error.message.includes('Validation error') || error.message.includes('already exists')) {
@@ -146,11 +231,19 @@ const deleteCoupon = async (req, res) => {
 	try {
 		const { id } = req.params;
 		const store = new CouponStore(req.app.locals.pool);
-		
-		const coupon = await store.delete(id);
-		if (!coupon) {
+
+		const existing = await store.show(id);
+		if (!existing) {
 			return res.status(404).json({ error: 'Coupon not found' });
 		}
+		// Stop it working at checkout first; keep it listed if Stripe fails
+		try {
+			await retireStripeCode(existing);
+		} catch (stripeError) {
+			console.error('Delete coupon: Stripe failed:', stripeError.message);
+			return res.status(502).json({ error: `Stripe couldn't turn the code off, so it wasn't deleted: ${stripeError.message}` });
+		}
+		const coupon = await store.delete(id);
 		
 		return res.status(200).json({ message: 'Coupon deleted successfully', coupon });
 	} catch (error) {
@@ -175,7 +268,11 @@ const getLaunchCodes = async (req, res) => {
 	try {
 		const pool = req.app.locals.pool;
 		const [codes, gift] = await Promise.all([listLaunchCodes(pool), getGiftOffer(pool)]);
-		return res.status(200).json({ codes, newsletter_gift_enabled: gift.enabled });
+		const statuses = await Promise.all(codes.map((c) => stripeStatus(c.code)));
+		return res.status(200).json({
+			codes: codes.map((c, i) => ({ ...c, stripe: statuses[i] })),
+			newsletter_gift_enabled: gift.enabled,
+		});
 	} catch (error) {
 		console.error('Get launch codes error:', error);
 		return res.status(500).json({ error: 'Failed to load sign-up codes' });
