@@ -13,10 +13,13 @@ const OPTIONS = {
 	allowedTags: [
 		'p', 'br', 'h2', 'h3', 'h4', 'strong', 'b', 'em', 'i', 'u', 's',
 		'ul', 'ol', 'li', 'blockquote', 'hr', 'a', 'code', 'pre', 'div', 'iframe',
+		'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'caption',
 	],
 	allowedAttributes: {
 		a: ['href', 'target', 'rel'],
 		ol: ['start'],
+		th: ['colspan', 'rowspan'],
+		td: ['colspan', 'rowspan'],
 		div: ['data-youtube-video', 'data-vimeo-video'],
 		iframe: ['src', 'width', 'height', 'allow', 'allowfullscreen', 'frameborder', 'title'],
 	},
