@@ -635,10 +635,64 @@ const listSubscribers = async (req, res) => {
 	}
 };
 
+/**
+ * Admin: which free ebooks are chosen most, and who chose each. A claimer
+ * is a member when a platform account has the same inbox (+tags and Gmail
+ * dots ignored), otherwise newsletter only.
+ * GET /admin/newsletter/gift/claims
+ */
+const giftClaims = async (req, res) => {
+	try {
+		const result = await req.app.locals.pool.query(
+			`SELECT g.resource_id, r.title, g.buyer_email AS email, g.redeemed_at AS claimed_at,
+			        g.emailed_at, g.email_error,
+			        u.username AS member_username,
+			        s.unsubscribed_at
+			 FROM newsletter_gifts g
+			 LEFT JOIN resources r ON r.id = g.resource_id
+			 LEFT JOIN LATERAL (
+			   SELECT username FROM users
+			   WHERE ${giftKeySql('email')} = g.gift_key LIMIT 1
+			 ) u ON TRUE
+			 LEFT JOIN newsletter_subscribers s ON ${giftKeySql('s.email')} = g.gift_key
+			 WHERE g.redeemed_at IS NOT NULL
+			 ORDER BY g.redeemed_at DESC`
+		);
+		const books = new Map();
+		for (const row of result.rows) {
+			const key = row.resource_id ?? 'deleted';
+			if (!books.has(key)) {
+				books.set(key, {
+					resource_id: row.resource_id,
+					title: row.title || 'A deleted ebook',
+					count: 0,
+					claims: [],
+				});
+			}
+			const book = books.get(key);
+			book.count += 1;
+			book.claims.push({
+				email: row.email,
+				claimed_at: row.claimed_at,
+				member: Boolean(row.member_username),
+				member_username: row.member_username,
+				unsubscribed: Boolean(row.unsubscribed_at),
+				book_emailed: Boolean(row.emailed_at),
+				email_error: row.email_error,
+			});
+		}
+		res.json([...books.values()].sort((a, b) => b.count - a.count || a.title.localeCompare(b.title)));
+	} catch (error) {
+		console.error('Gift claims error:', error);
+		res.status(500).json({ error: 'Failed to load the free-ebook claims' });
+	}
+};
+
 const newsletter_route = (app) => {
 	app.post('/newsletter/subscribe', rateLimit({ windowMs: 15 * 60 * 1000, max: 5 }), subscribe);
 	app.get('/newsletter/offer', offerStatus);
 	app.get('/admin/newsletter/gift', authenticationToken, requireAdmin, giftSettings);
+	app.get('/admin/newsletter/gift/claims', authenticationToken, requireAdmin, giftClaims);
 	app.get('/admin/newsletter/subscribers', authenticationToken, requireAdmin, listSubscribers);
 	app.put('/admin/newsletter/gift', authenticationToken, requireAdmin, giftSettings);
 	app.get('/newsletter/unsubscribe', unsubscribe);
