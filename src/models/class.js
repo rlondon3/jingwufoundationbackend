@@ -5,6 +5,16 @@ const Joi = require('joi');
  * ClassesStore handles all in-person class operations
  * Manages recurring classes, enrollment, and waitlist functionality
  */
+
+/**
+ * Formatted documents a class can have, each on its own public page
+ * (/classes/:id/<kind>) linked from the class card. Kind -> column.
+ */
+const CLASS_DOCUMENTS = {
+	syllabus: { column: 'syllabus', name: 'syllabus' },
+	'grading-rubric': { column: 'grading_rubric', name: 'grading rubric' },
+};
+
 class ClassesStore {
 	constructor(pool) {
 		this.pool = pool;
@@ -55,9 +65,11 @@ class ClassesStore {
 				`;
 				const sessionsRes = await this.pool.query(sessionsQuery, [classItem.id]);
 				classItem.sessions = sessionsRes.rows;
-				// The card only links to the syllabus page, which loads it
-				classItem.has_syllabus = Boolean(classItem.syllabus);
-				delete classItem.syllabus;
+				// The card only links to the syllabus / rubric pages, which load them
+				for (const { column } of Object.values(CLASS_DOCUMENTS)) {
+					classItem[`has_${column}`] = Boolean(classItem[column]);
+					delete classItem[column];
+				}
 			}
 
 			return classes;
@@ -297,16 +309,20 @@ class ClassesStore {
 	 * Delete class
 	 */
 	/**
-	 * Save (or, with null, remove) a class's syllabus. Returns the class id
-	 * and syllabus, or undefined if there's no such class.
+	 * Save (or, with null, remove) one of a class's documents (see
+	 * CLASS_DOCUMENTS). Returns { id, content, updated_at }, or undefined if
+	 * there's no such class.
 	 */
-	async setSyllabus(id, syllabus) {
+	async setDocument(id, kind, html) {
+		const doc = CLASS_DOCUMENTS[kind];
+		if (!doc) throw new Error(`Unknown class document: ${kind}`);
+		const col = doc.column; // from the fixed list above, never from input
 		const res = await this.pool.query(
 			`UPDATE classes
-			 SET syllabus = $2, syllabus_updated_at = CASE WHEN $2::text IS NULL THEN NULL ELSE NOW() END
+			 SET ${col} = $2, ${col}_updated_at = CASE WHEN $2::text IS NULL THEN NULL ELSE NOW() END
 			 WHERE id = $1
-			 RETURNING id, syllabus, syllabus_updated_at`,
-			[id, syllabus]
+			 RETURNING id, ${col} AS content, ${col}_updated_at AS updated_at`,
+			[id, html]
 		);
 		return res.rows[0];
 	}
@@ -1010,4 +1026,5 @@ function validateClass(classData) {
 module.exports = {
 	ClassesStore,
 	validateClass,
+	CLASS_DOCUMENTS,
 };

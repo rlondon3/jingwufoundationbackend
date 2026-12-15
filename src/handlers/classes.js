@@ -1,6 +1,6 @@
 // handlers/classes.js
 require('dotenv').config();
-const { ClassesStore, validateClass } = require('../models/class');
+const { ClassesStore, validateClass, CLASS_DOCUMENTS } = require('../models/class');
 const { cleanRichText, isEmptyRichText } = require('../utilis/richText');
 const {
 	authenticationToken,
@@ -519,44 +519,47 @@ const adminEnrollStudent = async (req, res) => {
 };
 
 /**
- * Create or replace a class's syllabus (formatted text from the editor,
- * cleaned before saving). An empty syllabus is refused: delete it instead.
- * PUT /admin/classes/:id/syllabus  { syllabus }
+ * Create or replace one of a class's documents (syllabus, grading rubric):
+ * formatted text from the editor, cleaned before saving. Empty is refused:
+ * delete it instead.
+ * PUT /admin/classes/:id/:kind  { content }  (syllabus also accepts { syllabus })
  */
-const saveSyllabus = async (req, res) => {
+const saveClassDocument = (kind) => async (req, res) => {
+	const { name } = CLASS_DOCUMENTS[kind];
 	try {
 		const id = parseInt(req.params.id);
 		if (!id) return res.status(400).json({ error: 'Invalid class' });
-		const raw = req.body?.syllabus;
-		if (typeof raw !== 'string') return res.status(400).json({ error: 'Send the syllabus as text' });
-		if (raw.length > 500000) return res.status(400).json({ error: 'The syllabus is too long' });
-		const syllabus = cleanRichText(raw);
-		if (isEmptyRichText(syllabus)) {
-			return res.status(400).json({ error: 'The syllabus is empty. To remove it, use Delete.' });
+		const raw = req.body?.content ?? req.body?.[CLASS_DOCUMENTS[kind].column];
+		if (typeof raw !== 'string') return res.status(400).json({ error: `Send the ${name} as text` });
+		if (raw.length > 500000) return res.status(400).json({ error: `The ${name} is too long` });
+		const html = cleanRichText(raw);
+		if (isEmptyRichText(html)) {
+			return res.status(400).json({ error: `The ${name} is empty. To remove it, use Delete.` });
 		}
-		const saved = await new ClassesStore(req.app.locals.pool).setSyllabus(id, syllabus);
+		const saved = await new ClassesStore(req.app.locals.pool).setDocument(id, kind, html);
 		if (!saved) return res.status(404).json({ error: 'Class not found' });
 		return res.status(200).json(saved);
 	} catch (error) {
-		console.error('Save syllabus error:', error);
-		return res.status(500).json({ error: 'Failed to save the syllabus' });
+		console.error(`Save ${name} error:`, error);
+		return res.status(500).json({ error: `Failed to save the ${name}` });
 	}
 };
 
 /**
- * Remove a class's syllabus
- * DELETE /admin/classes/:id/syllabus
+ * Remove one of a class's documents
+ * DELETE /admin/classes/:id/:kind
  */
-const deleteSyllabus = async (req, res) => {
+const deleteClassDocument = (kind) => async (req, res) => {
+	const { name } = CLASS_DOCUMENTS[kind];
 	try {
 		const id = parseInt(req.params.id);
 		if (!id) return res.status(400).json({ error: 'Invalid class' });
-		const saved = await new ClassesStore(req.app.locals.pool).setSyllabus(id, null);
+		const saved = await new ClassesStore(req.app.locals.pool).setDocument(id, kind, null);
 		if (!saved) return res.status(404).json({ error: 'Class not found' });
 		return res.status(200).json(saved);
 	} catch (error) {
-		console.error('Delete syllabus error:', error);
-		return res.status(500).json({ error: 'Failed to delete the syllabus' });
+		console.error(`Delete ${name} error:`, error);
+		return res.status(500).json({ error: `Failed to delete the ${name}` });
 	}
 };
 
@@ -596,8 +599,11 @@ const classes_route = (app) => {
 	app.get('/admin/classes', authenticationToken, requireAdmin, getAllClasses);
 	app.post('/admin/classes', authenticationToken, requireAdmin, createClass);
 	app.put('/admin/classes/:id', authenticationToken, requireAdmin, updateClass);
-	app.put('/admin/classes/:id/syllabus', authenticationToken, requireAdmin, saveSyllabus);
-	app.delete('/admin/classes/:id/syllabus', authenticationToken, requireAdmin, deleteSyllabus);
+	// Syllabus and grading rubric (/admin/classes/:id/syllabus, .../grading-rubric)
+	for (const kind of Object.keys(CLASS_DOCUMENTS)) {
+		app.put(`/admin/classes/:id/${kind}`, authenticationToken, requireAdmin, saveClassDocument(kind));
+		app.delete(`/admin/classes/:id/${kind}`, authenticationToken, requireAdmin, deleteClassDocument(kind));
+	}
 	app.delete(
 		'/admin/classes/:id',
 		authenticationToken,
