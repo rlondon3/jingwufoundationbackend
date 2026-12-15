@@ -85,6 +85,15 @@ class CouponStore {
 	}
 
 	/**
+	 * The saved coupon with this code, expired or not (getByCode skips
+	 * expired ones). For "is this code already saved here?" checks.
+	 */
+	async findSaved(code) {
+		const result = await this.pool.query('SELECT * FROM coupons WHERE UPPER(code) = UPPER($1)', [code]);
+		return result.rows[0];
+	}
+
+	/**
 	 * Create a new coupon
 	 */
 	async create(couponData) {

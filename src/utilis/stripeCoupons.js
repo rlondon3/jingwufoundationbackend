@@ -53,7 +53,11 @@ const lookupStripeCode = async (code, stripe = getStripe()) => {
 		}
 	}
 	if (!coupon) return null;
+	return describe(coupon, promo);
+};
 
+/** Stripe's coupon (and promotion code, if any) as the site uses it */
+const describe = (coupon, promo) => {
 	const reason = unusableReason(coupon, promo);
 	const expiresAt = Math.min(
 		...[promo?.expires_at, coupon.redeem_by].filter(Boolean),
@@ -72,7 +76,34 @@ const lookupStripeCode = async (code, stripe = getStripe()) => {
 		times_redeemed: promo ? promo.times_redeemed : coupon.times_redeemed,
 		coupon_id: coupon.id,
 		promotion_code_id: promo?.id || null,
+		/** What a customer types: the promotion code, or the coupon id */
+		code: promo ? promo.code : coupon.id,
+		created_at: new Date((promo || coupon).created * 1000).toISOString(),
 	};
+};
+
+/**
+ * Every code Stripe will take at checkout: each active promotion code,
+ * plus each coupon with no active promotion code (checkout also accepts a
+ * coupon id). Same shape as lookupStripeCode. Throws if Stripe can't be
+ * reached.
+ */
+const listStripeCodes = async (stripe = getStripe()) => {
+	const promos = await stripe.promotionCodes.list({ active: true, limit: 100 }).autoPagingToArray({ limit: 2000 });
+	const coupons = await stripe.coupons.list({ limit: 100 }).autoPagingToArray({ limit: 2000 });
+	const byId = new Map(coupons.map((c) => [c.id, c]));
+	const withPromo = new Set();
+	const codes = [];
+	for (const promo of promos) {
+		const couponId = typeof promo.coupon === 'string' ? promo.coupon : promo.coupon.id;
+		withPromo.add(couponId);
+		const coupon = typeof promo.coupon === 'string' ? byId.get(couponId) : promo.coupon;
+		if (coupon) codes.push(describe(coupon, promo));
+	}
+	for (const coupon of coupons) {
+		if (!withPromo.has(coupon.id) && coupon.valid) codes.push(describe(coupon, null));
+	}
+	return codes;
 };
 
 /** "50% off" / "$20 off" from a lookup, or null */
@@ -123,11 +154,25 @@ const retireStripeCode = async ({ code, stripe_coupon_id }, stripe = getStripe()
 	for (const p of promos.data) {
 		if (p.active) await stripe.promotionCodes.update(p.id, { active: false });
 	}
-	if (stripe_coupon_id) {
-		await stripe.coupons.del(stripe_coupon_id).catch((error) => {
-			if (!(error?.statusCode === 404 || error?.code === 'resource_missing')) throw error;
+	if (!stripe_coupon_id) return;
+	// Another live code may share this coupon (made in Stripe): keep it then
+	const others = await stripe.promotionCodes
+		.list({ coupon: stripe_coupon_id, active: true, limit: 1 })
+		.catch((error) => {
+			if (error?.statusCode === 404 || error?.code === 'resource_missing') return { data: [] };
+			throw error;
 		});
-	}
+	if (others.data.length) return;
+	await stripe.coupons.del(stripe_coupon_id).catch((error) => {
+		if (!(error?.statusCode === 404 || error?.code === 'resource_missing')) throw error;
+	});
 };
 
-module.exports = { getStripe, lookupStripeCode, discountText, createStripeCode, retireStripeCode };
+module.exports = {
+	getStripe,
+	lookupStripeCode,
+	listStripeCodes,
+	discountText,
+	createStripeCode,
+	retireStripeCode,
+};

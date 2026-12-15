@@ -6,6 +6,7 @@ const { listLaunchCodes, setLaunchChannels } = require('../utilis/courseLaunchCo
 const { getGiftOffer } = require('../utilis/newsletterGift');
 const {
 	lookupStripeCode,
+	listStripeCodes,
 	discountText,
 	createStripeCode,
 	retireStripeCode,
@@ -101,8 +102,46 @@ const getAllCoupons = async (req, res) => {
 	try {
 		const store = new CouponStore(req.app.locals.pool);
 		const coupons = await store.index();
-		const statuses = await Promise.all(coupons.map((c) => stripeStatus(c.code)));
-		return res.status(200).json(coupons.map((c, i) => ({ ...c, stripe: statuses[i] })));
+		let live;
+		try {
+			live = await listStripeCodes();
+		} catch (stripeError) {
+			console.error('Coupon list: Stripe unreachable:', stripeError.message);
+			const offline = { error: "Couldn't reach Stripe" };
+			return res.status(200).json(coupons.map((c) => ({ ...c, source: 'site', stripe: offline })));
+		}
+		const status = (found) => ({ found: true, ...found, discount: discountText(found) });
+		const byCode = new Map(live.map((f) => [f.code.toUpperCase(), f]));
+		const shown = new Set();
+		// Saved on the site: Stripe's view from the list, else look it up
+		// (it may be turned off, expired or a coupon id)
+		const site = await Promise.all(
+			coupons.map(async (c) => {
+				const found = byCode.get(String(c.code).toUpperCase());
+				if (found) shown.add(found);
+				return { ...c, source: 'site', stripe: found ? status(found) : await stripeStatus(c.code) };
+			})
+		);
+		const siteCouponIds = new Set(site.map((c) => c.stripe?.coupon_id).filter(Boolean));
+		// Made directly in Stripe
+		const stripeOnly = live
+			.filter((f) => !shown.has(f) && !(f.promotion_code_id === null && siteCouponIds.has(f.coupon_id)))
+			.map((f) => ({
+				id: null,
+				code: f.code,
+				stripe_coupon_id: f.coupon_id,
+				percent_off: f.percent_off,
+				amount_off: f.amount_off,
+				currency: (f.currency || 'usd').toUpperCase(),
+				duration: f.duration,
+				max_redemptions: f.max_redemptions,
+				redeem_by: f.redeem_by,
+				created_at: f.created_at,
+				source: 'stripe',
+				stripe: status(f),
+			}));
+		const all = [...site, ...stripeOnly].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+		return res.status(200).json(all);
 	} catch (error) {
 		console.error('Get all coupons error:', error);
 		return res.status(500).json({ error: 'Failed to retrieve coupons' });
@@ -142,7 +181,7 @@ const createCoupon = async (req, res) => {
 		if (!/^[A-Z0-9_-]{3,50}$/.test(code)) {
 			return res.status(400).json({ error: 'Use 3 to 50 letters, digits, - or _ for the code' });
 		}
-		if (await store.getByCode(code)) {
+		if (await store.findSaved(code)) {
 			return res.status(400).json({ error: 'A coupon with this code already exists' });
 		}
 
@@ -253,6 +292,27 @@ const deleteCoupon = async (req, res) => {
 };
 
 /**
+ * Turn off a code made directly in Stripe (not saved on the site)
+ * DELETE /coupons/admin/stripe-code/:code
+ */
+const deleteStripeOnlyCode = async (req, res) => {
+	try {
+		const code = String(req.params.code || '').trim();
+		const store = new CouponStore(req.app.locals.pool);
+		if (await store.findSaved(code)) {
+			return res.status(400).json({ error: 'This code is saved on the site; delete it from its own row' });
+		}
+		const found = await lookupStripeCode(code);
+		if (!found) return res.status(404).json({ error: 'Stripe has no such code' });
+		await retireStripeCode({ code: found.code, stripe_coupon_id: found.coupon_id });
+		return res.status(200).json({ message: 'Turned off in Stripe' });
+	} catch (error) {
+		console.error('Delete Stripe code error:', error);
+		return res.status(502).json({ error: `Stripe couldn't turn the code off: ${error.message}` });
+	}
+};
+
+/**
  * Coupon route handler - manages all coupon-related endpoints
  */
 // ========================
@@ -314,6 +374,7 @@ const coupon_route = (app) => {
 	app.get('/coupons/admin/:id', authenticationToken, requireAdmin, getCoupon);
 	app.post('/coupons/admin/create', authenticationToken, requireAdmin, createCoupon);
 	app.put('/coupons/admin/:id', authenticationToken, requireAdmin, updateCoupon);
+	app.delete('/coupons/admin/stripe-code/:code', authenticationToken, requireAdmin, deleteStripeOnlyCode);
 	app.delete('/coupons/admin/:id', authenticationToken, requireAdmin, deleteCoupon);
 };
 
