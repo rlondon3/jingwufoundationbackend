@@ -51,4 +51,14 @@ const isEmptyRichText = (html) =>
 	!/<(iframe|hr)\b/i.test(html) &&
 	!sanitizeHtml(html, { allowedTags: [], allowedAttributes: {} }).replace(/&nbsp;|\s/g, '');
 
-module.exports = { cleanRichText, isEmptyRichText };
+/** Visible characters in cleaned HTML (tags removed, entities and spacing collapsed) */
+const richTextLength = (html) =>
+	sanitizeHtml(String(html || '').replace(/<\/(p|h[1-6]|li|tr|blockquote)>/gi, ' '), {
+		allowedTags: [],
+		allowedAttributes: {},
+	})
+		.replace(/&[a-z#0-9]+;/gi, ' ')
+		.replace(/\s+/g, ' ')
+		.trim().length;
+
+module.exports = { cleanRichText, isEmptyRichText, richTextLength };

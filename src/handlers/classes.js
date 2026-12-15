@@ -1,7 +1,27 @@
 // handlers/classes.js
 require('dotenv').config();
-const { ClassesStore, validateClass, CLASS_DOCUMENTS } = require('../models/class');
-const { cleanRichText, isEmptyRichText } = require('../utilis/richText');
+const { ClassesStore, validateClass, CLASS_DOCUMENTS, CLASS_DESCRIPTION_MAX } = require('../models/class');
+
+/**
+ * Class descriptions come from the text editor: clean the HTML (older,
+ * plain-text descriptions pass through as text) and cap the visible text.
+ * Returns an error message, or null after updating body.description.
+ */
+const prepareClassDescription = (body) => {
+	if (typeof body?.description !== 'string' || !body.description.trim()) return null;
+	const html = cleanRichText(body.description);
+	if (isEmptyRichText(html)) {
+		body.description = '';
+		return null;
+	}
+	const textLength = richTextLength(html);
+	if (textLength > CLASS_DESCRIPTION_MAX) {
+		return `Description can be at most ${CLASS_DESCRIPTION_MAX} characters (it has ${textLength})`;
+	}
+	body.description = html;
+	return null;
+};
+const { cleanRichText, isEmptyRichText, richTextLength } = require('../utilis/richText');
 const {
 	authenticationToken,
 	authenticateUserId,
@@ -176,6 +196,8 @@ const createClass = async (req, res) => {
 		if (error) {
 			return res.status(400).json({ error: error.details[0].message });
 		}
+		const descriptionError = prepareClassDescription(req.body);
+		if (descriptionError) return res.status(400).json({ error: descriptionError });
 
 		const store = new ClassesStore(req.app.locals.pool);
 		const newClass = await store.createClass(req.body);
@@ -203,6 +225,8 @@ const updateClass = async (req, res) => {
 		if (error) {
 			return res.status(400).json({ error: error.details[0].message });
 		}
+		const descriptionError = prepareClassDescription(req.body);
+		if (descriptionError) return res.status(400).json({ error: descriptionError });
 
 		const store = new ClassesStore(req.app.locals.pool);
 		const updatedClass = await store.updateClass(req.body, classId);

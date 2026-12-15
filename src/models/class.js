@@ -6,8 +6,12 @@ const Joi = require('joi');
  * Manages recurring classes, enrollment, and waitlist functionality
  */
 
-/** Longest class description the form accepts (shown with a counter there) */
+/**
+ * Longest class description, in visible characters (shown with a counter in
+ * the form). The stored HTML may be longer: CLASS_DESCRIPTION_HTML_MAX.
+ */
 const CLASS_DESCRIPTION_MAX = 5000;
+const CLASS_DESCRIPTION_HTML_MAX = 50000;
 
 /**
  * Formatted documents a class can have, each on its own public page
@@ -980,7 +984,7 @@ function validateClass(classData) {
 	const classSchema = Joi.object({
 		class_name: Joi.string().min(1).max(200).required(),
 		// The column is TEXT; long write-ups belong in the syllabus
-		description: Joi.string().max(CLASS_DESCRIPTION_MAX).allow('', null),
+		description: Joi.string().max(CLASS_DESCRIPTION_HTML_MAX).allow('', null),
 		instructor_name: Joi.string().min(1).max(100).required(),
 		location: Joi.string().min(1).max(100).required(),
 		class_type: Joi.string()
@@ -1031,4 +1035,5 @@ module.exports = {
 	ClassesStore,
 	validateClass,
 	CLASS_DOCUMENTS,
+	CLASS_DESCRIPTION_MAX,
 };
