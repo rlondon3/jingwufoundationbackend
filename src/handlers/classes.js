@@ -1,6 +1,7 @@
 // handlers/classes.js
 require('dotenv').config();
 const { ClassesStore, validateClass } = require('../models/class');
+const { cleanRichText, isEmptyRichText } = require('../utilis/richText');
 const {
 	authenticationToken,
 	authenticateUserId,
@@ -518,6 +519,48 @@ const adminEnrollStudent = async (req, res) => {
 };
 
 /**
+ * Create or replace a class's syllabus (formatted text from the editor,
+ * cleaned before saving). An empty syllabus is refused: delete it instead.
+ * PUT /admin/classes/:id/syllabus  { syllabus }
+ */
+const saveSyllabus = async (req, res) => {
+	try {
+		const id = parseInt(req.params.id);
+		if (!id) return res.status(400).json({ error: 'Invalid class' });
+		const raw = req.body?.syllabus;
+		if (typeof raw !== 'string') return res.status(400).json({ error: 'Send the syllabus as text' });
+		if (raw.length > 500000) return res.status(400).json({ error: 'The syllabus is too long' });
+		const syllabus = cleanRichText(raw);
+		if (isEmptyRichText(syllabus)) {
+			return res.status(400).json({ error: 'The syllabus is empty. To remove it, use Delete.' });
+		}
+		const saved = await new ClassesStore(req.app.locals.pool).setSyllabus(id, syllabus);
+		if (!saved) return res.status(404).json({ error: 'Class not found' });
+		return res.status(200).json(saved);
+	} catch (error) {
+		console.error('Save syllabus error:', error);
+		return res.status(500).json({ error: 'Failed to save the syllabus' });
+	}
+};
+
+/**
+ * Remove a class's syllabus
+ * DELETE /admin/classes/:id/syllabus
+ */
+const deleteSyllabus = async (req, res) => {
+	try {
+		const id = parseInt(req.params.id);
+		if (!id) return res.status(400).json({ error: 'Invalid class' });
+		const saved = await new ClassesStore(req.app.locals.pool).setSyllabus(id, null);
+		if (!saved) return res.status(404).json({ error: 'Class not found' });
+		return res.status(200).json(saved);
+	} catch (error) {
+		console.error('Delete syllabus error:', error);
+		return res.status(500).json({ error: 'Failed to delete the syllabus' });
+	}
+};
+
+/**
  * Classes route handler - manages all in-person class endpoints
  */
 const classes_route = (app) => {
@@ -553,6 +596,8 @@ const classes_route = (app) => {
 	app.get('/admin/classes', authenticationToken, requireAdmin, getAllClasses);
 	app.post('/admin/classes', authenticationToken, requireAdmin, createClass);
 	app.put('/admin/classes/:id', authenticationToken, requireAdmin, updateClass);
+	app.put('/admin/classes/:id/syllabus', authenticationToken, requireAdmin, saveSyllabus);
+	app.delete('/admin/classes/:id/syllabus', authenticationToken, requireAdmin, deleteSyllabus);
 	app.delete(
 		'/admin/classes/:id',
 		authenticationToken,

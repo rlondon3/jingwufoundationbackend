@@ -55,6 +55,9 @@ class ClassesStore {
 				`;
 				const sessionsRes = await this.pool.query(sessionsQuery, [classItem.id]);
 				classItem.sessions = sessionsRes.rows;
+				// The card only links to the syllabus page, which loads it
+				classItem.has_syllabus = Boolean(classItem.syllabus);
+				delete classItem.syllabus;
 			}
 
 			return classes;
@@ -293,6 +296,21 @@ class ClassesStore {
 	/**
 	 * Delete class
 	 */
+	/**
+	 * Save (or, with null, remove) a class's syllabus. Returns the class id
+	 * and syllabus, or undefined if there's no such class.
+	 */
+	async setSyllabus(id, syllabus) {
+		const res = await this.pool.query(
+			`UPDATE classes
+			 SET syllabus = $2, syllabus_updated_at = CASE WHEN $2::text IS NULL THEN NULL ELSE NOW() END
+			 WHERE id = $1
+			 RETURNING id, syllabus, syllabus_updated_at`,
+			[id, syllabus]
+		);
+		return res.rows[0];
+	}
+
 	async deleteClass(id) {
 		try {
 			const sql = 'DELETE FROM classes WHERE id = $1 RETURNING *';
