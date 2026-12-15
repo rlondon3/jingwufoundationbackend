@@ -42,7 +42,22 @@ const users_route = (app) => {
 				// Admins see which playlists each person has unlocked (by inviting a friend, or as that friend)
 				const unlocks = (
 					await pool.query(
-						`SELECT u.user_id, p.id, p.title, u.unlocked_at
+						// with who it came through: the friend they invited, or
+						// the person who invited them (unlocks happen in pairs)
+						`SELECT u.user_id, p.id, p.title, u.unlocked_at,
+						        (SELECT json_build_object('id', iu.id, 'name', COALESCE(NULLIF(iu.name, ''), iu.username))
+						         FROM playlist_invite_signups s
+						         JOIN playlist_invites i ON i.id = s.invite_id
+						         JOIN users iu ON iu.id = i.inviter_id
+						         WHERE s.invitee_id = u.user_id AND i.playlist_id = u.playlist_id
+						           AND s.accepted_at IS NOT NULL
+						         LIMIT 1) AS invited_by,
+						        COALESCE((SELECT json_agg(json_build_object('id', fu.id, 'name', COALESCE(NULLIF(fu.name, ''), fu.username))
+						                                  ORDER BY s.accepted_at)
+						         FROM playlist_invites i
+						         JOIN playlist_invite_signups s ON s.invite_id = i.id AND s.accepted_at IS NOT NULL
+						         JOIN users fu ON fu.id = s.invitee_id
+						         WHERE i.inviter_id = u.user_id AND i.playlist_id = u.playlist_id), '[]') AS invited
 						 FROM playlist_unlocks u JOIN playlists p ON p.id = u.playlist_id
 						 ORDER BY u.unlocked_at`
 					)
@@ -70,7 +85,13 @@ const users_route = (app) => {
 					user.series_pass = passes.get(user.id) || null;
 					user.unlocked_playlists = unlocks
 						.filter((r) => r.user_id === user.id)
-						.map(({ id, title, unlocked_at }) => ({ id, title, unlocked_at }));
+						.map(({ id, title, unlocked_at, invited_by, invited }) => ({
+							id,
+							title,
+							unlocked_at,
+							invited_by,
+							invited,
+						}));
 				}
 			}
 			return res.status(200).json(list);

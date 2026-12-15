@@ -197,10 +197,18 @@ class UserStore {
 
 	async getUserCourses(userId) {
 		try {
+			// courseId / courseName / startDate are what the community cards
+			// read; startDate is the calendar day (no time, so no time-zone shift)
 			const sql = `
-        SELECT * FROM user_courses 
-        WHERE user_id = $1 AND is_active = true 
-        ORDER BY start_date DESC
+        SELECT uc.*,
+               uc.course_id::text AS "courseId",
+               COALESCE(c.title, 'A removed course') AS "courseName",
+               COALESCE(c.is_series, false) AS "isSeries",
+               to_char(COALESCE(uc.start_date, uc.created_at::date), 'YYYY-MM-DD') AS "startDate"
+        FROM user_courses uc
+        LEFT JOIN courses c ON c.id = uc.course_id
+        WHERE uc.user_id = $1 AND uc.is_active = true
+        ORDER BY uc.start_date DESC
       `;
 
 			const res = await this.pool.query(sql, [userId]);
