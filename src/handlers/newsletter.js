@@ -637,8 +637,9 @@ const listSubscribers = async (req, res) => {
 
 /**
  * Admin: which free ebooks are chosen most, and who chose each. A claimer
- * is a member when a platform account has the same inbox (+tags and Gmail
- * dots ignored), otherwise newsletter only.
+ * counts as a member only if a platform account with the same inbox (+tags
+ * and Gmail dots ignored) existed when they claimed; someone who joined
+ * afterwards still counts as a newsletter stranger, flagged joined_later.
  * GET /admin/newsletter/gift/claims
  */
 const giftClaims = async (req, res) => {
@@ -646,13 +647,14 @@ const giftClaims = async (req, res) => {
 		const result = await req.app.locals.pool.query(
 			`SELECT g.resource_id, r.title, g.buyer_email AS email, g.redeemed_at AS claimed_at,
 			        g.emailed_at, g.email_error,
-			        u.username AS member_username,
+			        u.username AS member_username, u.created_at AS member_since,
 			        s.unsubscribed_at
 			 FROM newsletter_gifts g
 			 LEFT JOIN resources r ON r.id = g.resource_id
 			 LEFT JOIN LATERAL (
-			   SELECT username FROM users
-			   WHERE ${giftKeySql('email')} = g.gift_key LIMIT 1
+			   SELECT username, created_at FROM users
+			   WHERE ${giftKeySql('email')} = g.gift_key
+			   ORDER BY created_at LIMIT 1
 			 ) u ON TRUE
 			 LEFT JOIN newsletter_subscribers s ON ${giftKeySql('s.email')} = g.gift_key
 			 WHERE g.redeemed_at IS NOT NULL
@@ -674,8 +676,12 @@ const giftClaims = async (req, res) => {
 			book.claims.push({
 				email: row.email,
 				claimed_at: row.claimed_at,
-				member: Boolean(row.member_username),
+				// A member when they claimed it
+				member: Boolean(row.member_since && row.member_since <= row.claimed_at),
+				// A stranger then, who has since made an account
+				joined_later: Boolean(row.member_since && row.member_since > row.claimed_at),
 				member_username: row.member_username,
+				member_since: row.member_since,
 				unsubscribed: Boolean(row.unsubscribed_at),
 				book_emailed: Boolean(row.emailed_at),
 				email_error: row.email_error,
