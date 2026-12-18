@@ -969,6 +969,19 @@ const users_route = (app) => {
 	app.put('/user/:id', authenticateUserId, update);
 	app.put('/user/:id/learning-interest', authenticateUserId, setLearningInterest);
 	app.get('/admin/learning-interests', authenticationToken, requireAdmin, learningInterestCounts);
+	// Who chose one answer (or 'unanswered')
+	app.get('/admin/learning-interests/:interest', authenticationToken, requireAdmin, async (req, res) => {
+		const { interest } = req.params;
+		if (interest !== 'unanswered' && !LEARNING_INTERESTS.includes(interest)) {
+			return res.status(400).json({ error: 'Unknown answer' });
+		}
+		try {
+			return res.status(200).json(await store.learningInterestMembers(interest));
+		} catch (error) {
+			console.error('Learning interest members error:', error);
+			return res.status(500).json({ error: 'Failed to load members' });
+		}
+	});
 	app.delete('/user/:id', authenticateUserId, deleteUser);
 	app.post('/user/authenticate', authenticate);
 

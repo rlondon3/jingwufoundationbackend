@@ -43,6 +43,18 @@ class UserStore {
 		return res.rows[0];
 	}
 
+	/** The members behind one answer ('unanswered' for those who haven't), newest answer first */
+	async learningInterestMembers(interest) {
+		const res = await this.pool.query(
+			`SELECT id, name, username, email, learning_interest_at AS answered_at, created_at AS joined_at
+			 FROM users
+			 WHERE NOT is_admin AND ${interest === 'unanswered' ? 'learning_interest IS NULL' : 'learning_interest = $1'}
+			 ORDER BY learning_interest_at DESC NULLS LAST, created_at DESC`,
+			interest === 'unanswered' ? [] : [interest]
+		);
+		return res.rows;
+	}
+
 	/** How many members chose each, plus those who haven't answered (admins not counted) */
 	async learningInterestCounts() {
 		const res = await this.pool.query(

@@ -239,7 +239,11 @@ const publication_feedback_route = (app) => {
 	});
 
 	app.put('/admin/publication-feedback/questions/:id', ...admin, async (req, res) => {
-		const schema = questionSchema.fork(['question_text'], (s) => s.optional()).keys({
+		// No defaults here: a change to one field (e.g. the order) mustn't reset the others
+		const schema = Joi.object({
+			question_text: Joi.string().trim().min(3).max(500),
+			question_type: Joi.string().valid('text', 'yes_no'),
+			is_required: Joi.boolean(),
 			display_order: Joi.number().integer().min(0),
 		});
 		const { value, error } = schema.validate(req.body || {});
