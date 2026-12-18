@@ -9,6 +9,37 @@ const { generateResourcePdf, pdfFileName } = require('../utilis/resourcePdf');
 const { escapeHtml, COLORS, FONT, SANS, LOGO_URL } = require('../utilis/newsletterTemplate');
 const { normalizeGiftCode, maskEmail, getGiftOffer } = require('../utilis/newsletterGift');
 const { rateLimit } = require('../utilis/rateLimit');
+const { getPayPalOrder } = require('../utilis/paypalApi');
+const { getStripe } = require('../utilis/stripeCoupons');
+
+/**
+ * Orders from before checkout asked for an email (or where none was typed)
+ * have none saved, but Stripe and PayPal kept the buyer's. Look those up once
+ * and save them, so every buyer can be reached. A few at a time.
+ */
+const MAX_LOOKUPS = 25;
+const fillMissingEmails = async (store, purchases) => {
+	const missing = purchases.filter((p) => !p.buyer_email && (p.provider === 'stripe' || p.provider === 'paypal'));
+	for (const p of missing.slice(0, MAX_LOOKUPS)) {
+		try {
+			let email = null;
+			if (p.provider === 'stripe') {
+				const session = await getStripe().checkout.sessions.retrieve(p.order_ref);
+				email = session?.customer_details?.email || null;
+			} else {
+				const order = await getPayPalOrder(p.order_ref);
+				email = order?.payer?.email_address || null;
+			}
+			const { value, error } = emailSchema.validate(email || '');
+			if (email && !error) {
+				await store.setMissingEmail(p.provider, p.id, value);
+				p.buyer_email = value;
+			}
+		} catch (error) {
+			console.error(`Email lookup failed for ${p.provider} order ${p.id}:`, error.message);
+		}
+	}
+};
 
 /**
  * Shop purchase delivery - email the buyer a PDF copy of what they bought
@@ -133,7 +164,9 @@ const deliverShopPurchase = async (pool, provider, orderRef) => {
  */
 const index = async (req, res) => {
 	try {
-		const purchases = await new ShopPurchaseStore(req.app.locals.pool).list();
+		const store = new ShopPurchaseStore(req.app.locals.pool);
+		const purchases = await store.list();
+		await fillMissingEmails(store, purchases);
 		res.json(purchases);
 	} catch (error) {
 		console.error('Error listing shop purchases:', error);
@@ -321,3 +354,4 @@ module.exports = shop_purchases_route;
 module.exports.deliverShopPurchase = deliverShopPurchase;
 module.exports.emailSchema = emailSchema;
 module.exports.renderResourceEmail = renderResourceEmail;
+module.exports.fillMissingEmails = fillMissingEmails;

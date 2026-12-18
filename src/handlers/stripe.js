@@ -29,7 +29,9 @@ const {
 	coursePrice,
 	resourcePrice,
 	consultationPrice,
+	applyCoupon,
 } = require('../utilis/checkoutPricing');
+const { lookupStripeCode } = require('../utilis/stripeCoupons');
 
 /**
  * Handle AI Sifu response for written guidance (async background processing)
@@ -873,6 +875,7 @@ const createShopCheckout = async (req, res) => {
 			mode = 'payment',
 			buyer_email,
 			newsletter_opt_in,
+			coupon_code,
 		} = req.body;
 
 		if (!resource_id || !success_url || !cancel_url) {
@@ -887,6 +890,18 @@ const createShopCheckout = async (req, res) => {
 				.json({ error: 'This publication is not available for purchase' });
 		}
 		const resource_price = resource.price;
+
+		// A discount code (e.g. a reader's thank-you code), checked with Stripe
+		let discount = null;
+		const code = String(coupon_code || '').trim();
+		if (code) {
+			const found = await lookupStripeCode(code, stripe).catch(() => null);
+			if (!found?.valid) {
+				return res.status(400).json({ error: 'That discount code is not valid or has expired' });
+			}
+			discount = found;
+		}
+		const amountDue = applyCoupon(resource_price, discount);
 
 		// Where we email their copy (optional for older clients)
 		const { value: buyerEmail, error: emailError } = emailSchema
@@ -931,10 +946,18 @@ const createShopCheckout = async (req, res) => {
 			success_url: success_url,
 			cancel_url: cancel_url,
 			customer: customer.id,
+			...(discount && {
+				discounts: [
+					discount.promotion_code_id
+						? { promotion_code: discount.promotion_code_id }
+						: { coupon: discount.coupon_id },
+				],
+			}),
 			metadata: {
 				resource_id: resource_id.toString(),
 				course_id: '99999',
 				is_shop_purchase: 'true',
+				...(discount && { coupon_code: code.toUpperCase() }),
 			},
 		});
 
@@ -945,7 +968,7 @@ const createShopCheckout = async (req, res) => {
 			paymentIntentId: null,
 			customerId: customer.id,
 			amountSubtotal: Math.round(resource_price * 100),
-			amountTotal: Math.round(resource_price * 100),
+			amountTotal: Math.round(amountDue * 100),
 			currency: 'usd',
 			paymentStatus: 'pending',
 			status: 'pending',

@@ -53,10 +53,29 @@ class ShopPurchaseStore {
 			   FROM newsletter_gifts g
 			   LEFT JOIN resources r ON r.id = g.resource_id
 			   WHERE g.resource_id IS NOT NULL AND g.redeemed_at IS NOT NULL
+			   UNION ALL
+			   -- Members who bought an add-on inside a course (their account email)
+			   SELECT 'member', o.id, o.id::text,
+			          o.resource_id, r.title,
+			          COALESCE(o.add_on_price, 0), 'USD',
+			          u.email, NULL, NULL, o.created_at
+			   FROM orders o
+			   JOIN users u ON u.id = o.user_id
+			   LEFT JOIN resources r ON r.id = o.resource_id
+			   WHERE o.resource_id IS NOT NULL AND o.order_status = 'completed'
 			 ) purchases
 			 ORDER BY created_at DESC`
 		);
 		return res.rows;
+	}
+
+	/** Fill in an email Stripe or PayPal had but the checkout didn't (older orders) */
+	async setMissingEmail(provider, id, email) {
+		const { table } = tableFor(provider);
+		await this.pool.query(
+			`UPDATE ${table} SET buyer_email = $2 WHERE id = $1 AND buyer_email IS NULL`,
+			[id, email]
+		);
 	}
 
 	async findById(provider, id) {

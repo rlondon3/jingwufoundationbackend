@@ -39,6 +39,15 @@ const {
 	consultationPrice,
 } = require('../utilis/checkoutPricing');
 const stripe = require('stripe')(process.env.STRIPE_SECRET_KEY);
+const { PublicationFeedbackStore } = require('../models/publicationFeedback');
+const { redeemReaderCodesForPayPalOrder } = require('./publicationFeedback');
+
+// A reader's one-time code used on PayPal: note the order now, switch the
+// code off when it's paid (PayPal uses don't count in Stripe)
+const notePayPalCodeUse = (pool, code, orderId) =>
+	new PublicationFeedbackStore(pool)
+		.notePayPalUse(code, orderId)
+		.catch((error) => console.error('Note PayPal code use failed:', error.message));
 
 /**
  * Handle AI Sifu response for written guidance (async background processing)
@@ -836,6 +845,7 @@ const createCheckout = async (req, res) => {
 		}
 
 		const order = await response.json();
+		if (coupon_code) await notePayPalCodeUse(req.app.locals.pool, coupon_code, order.id);
 
 		// Create internal order tracking
 		let internalOrder = null;
@@ -902,7 +912,7 @@ const createCheckout = async (req, res) => {
  */
 const createShopCheckout = async (req, res) => {
 	try {
-		const { resource_id, buyer_email, newsletter_opt_in } = req.body;
+		const { resource_id, buyer_email, newsletter_opt_in, coupon_code } = req.body;
 
 		if (!resource_id) {
 			return res.status(400).json({ error: 'Missing required parameters' });
@@ -915,7 +925,17 @@ const createShopCheckout = async (req, res) => {
 				.status(400)
 				.json({ error: 'This publication is not available for purchase' });
 		}
-		const resource_price = resource.price.toFixed(2);
+		// A discount code (e.g. a reader's thank-you code), checked with Stripe
+		const code = String(coupon_code || '').trim();
+		const coupon = code ? await findCoupon(stripe, code) : null;
+		if (code && !coupon) {
+			return res.status(400).json({ error: 'That discount code is not valid or has expired' });
+		}
+		const priceDue = applyCoupon(resource.price, coupon);
+		if (!(priceDue > 0)) {
+			return res.status(400).json({ error: 'With this code the publication is free: please pay by card to claim it' });
+		}
+		const resource_price = priceDue.toFixed(2);
 
 		// Where we email their copy (optional for older clients)
 		const { value: buyerEmail, error: emailError } = emailSchema
@@ -972,6 +992,7 @@ const createShopCheckout = async (req, res) => {
 		}
 
 		const order = await response.json();
+		if (coupon) await notePayPalCodeUse(req.app.locals.pool, code, order.id);
 
 		// Store order record in paypal_orders table
 		const paypalOrderStore = new PayPalOrderStore(req.app.locals.pool);
@@ -2090,6 +2111,13 @@ async function handlePayPalEvent(event, pool) {
 	) {
 		// Handle completed payments
 		const orderId = resource.id;
+
+		// A reader code used on this order is now spent: switch it off in Stripe.
+		// (Capture events carry the order id in related_ids.)
+		const paidOrderId = resource.supplementary_data?.related_ids?.order_id || orderId;
+		await redeemReaderCodesForPayPalOrder(pool, paidOrderId).catch((error) =>
+			console.error('Redeem reader code failed:', error.message)
+		);
 		const payerId = resource.payer?.payer_id;
 		const captureId =
 			resource.purchase_units?.[0]?.payments?.captures?.[0]?.id || 
