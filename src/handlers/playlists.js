@@ -85,6 +85,25 @@ const playlists_route = (app) => {
 		}
 	});
 
+	/** GET /playlists/new — videos uploaded since the student last opened the bell (newest few, and how many) */
+	app.get('/playlists/new', authenticationToken, async (req, res) => {
+		try {
+			return res.status(200).json(await store.newVideos(req.user.id));
+		} catch (err) {
+			return fail(res, err, 'load new videos');
+		}
+	});
+
+	/** POST /playlists/seen — the student opened the bell */
+	app.post('/playlists/seen', authenticationToken, async (req, res) => {
+		try {
+			await store.markVideosSeen(req.user.id);
+			return res.status(204).end();
+		} catch (err) {
+			return fail(res, err, 'mark videos seen');
+		}
+	});
+
 	/**
 	 * GET /playlist-videos/:id/still — public: a YouTube video's still, sent
 	 * through here so a locked video's YouTube id never reaches the browser.

@@ -157,6 +157,7 @@ class PlaylistStore {
 			   description = CASE WHEN $3::boolean THEN $4 ELSE description END,
 			   free_count = COALESCE($5, free_count),
 			   status = COALESCE($6, status),
+			   published_at = CASE WHEN $6 = 'published' THEN COALESCE(published_at, NOW()) ELSE published_at END,
 			   updated_at = NOW()
 			 WHERE id = $1 RETURNING *`,
 			[id, p.title, p.description !== undefined, p.description || null, p.free_count, p.status]
@@ -282,6 +283,32 @@ class PlaylistStore {
 		const res = await this.pool.query('DELETE FROM playlist_videos WHERE id = $1 RETURNING private_id', [id]);
 		if (!res.rowCount) throw new PlaylistError('Video not found', 404);
 		await destroyCopies([res.rows[0].private_id]);
+	}
+
+	/**
+	 * Videos new to this student: in a published playlist, and uploaded (or
+	 * their playlist published) since the student last opened the bell, or
+	 * since they joined. Newest first.
+	 */
+	async newVideos(userId, limit = 5) {
+		const res = await this.pool.query(
+			`WITH seen AS (
+			   SELECT COALESCE(playlist_videos_seen_at, created_at::timestamptz, NOW()) AS at FROM users WHERE id = $1
+			 ), fresh AS (
+			   SELECT v.id, v.title, p.id AS playlist_id, p.title AS playlist_title,
+			          GREATEST(v.created_at, COALESCE(p.published_at, v.created_at)) AS uploaded_at
+			   FROM playlist_videos v JOIN playlists p ON p.id = v.playlist_id, seen
+			   WHERE p.status = 'published' AND GREATEST(v.created_at, COALESCE(p.published_at, v.created_at)) > seen.at
+			 )
+			 SELECT *, COUNT(*) OVER ()::int AS total FROM fresh ORDER BY uploaded_at DESC, id DESC LIMIT $2`,
+			[userId, limit]
+		);
+		return { count: res.rows[0]?.total ?? 0, videos: res.rows.map(({ total, ...v }) => v) };
+	}
+
+	/** The student opened the bell: what's there now is no longer new */
+	async markVideosSeen(userId) {
+		await this.pool.query('UPDATE users SET playlist_videos_seen_at = NOW() WHERE id = $1', [userId]);
 	}
 
 	/** A locked YouTube video's still, for the proxy route (its id stays on the server) */
