@@ -5,6 +5,9 @@ const WelcomeMessageService = require('../utilis/welcomeMessageService');
 
 const { SALT_ROUNDS, PEPPER } = process.env;
 
+/** "What would you like to learn?": sign-up and the sign-in pop-up */
+const LEARNING_INTERESTS = ['xingyiquan', 'taijiquan', 'neigong', 'not_sure'];
+
 class UserStore {
 	constructor(pool) {
 		this.pool = pool;
@@ -30,11 +33,34 @@ class UserStore {
 		}
 	}
 
+	/** A member's answer to "What would you like to learn?" */
+	async setLearningInterest(id, interest) {
+		const res = await this.pool.query(
+			`UPDATE users SET learning_interest = $2, learning_interest_at = now()
+			 WHERE id = $1 RETURNING id, learning_interest, learning_interest_at`,
+			[id, interest]
+		);
+		return res.rows[0];
+	}
+
+	/** How many members chose each, plus those who haven't answered (admins not counted) */
+	async learningInterestCounts() {
+		const res = await this.pool.query(
+			`SELECT COALESCE(learning_interest, 'unanswered') AS interest, COUNT(*)::int AS count
+			 FROM users WHERE NOT is_admin GROUP BY 1`
+		);
+		const counts = { xingyiquan: 0, taijiquan: 0, neigong: 0, not_sure: 0, unanswered: 0 };
+		for (const row of res.rows) counts[row.interest] = row.count;
+		return counts;
+	}
+
 	async create(user) {
 		try {
 			const sql = `
-        INSERT INTO users (name, email, avatar, username, password, is_admin, city, country, martial_art, experience, current_courses) 
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING *
+        INSERT INTO users (name, email, avatar, username, password, is_admin, city, country, martial_art, experience, current_courses,
+          learning_interest, learning_interest_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::text, CASE WHEN $12::text IS NULL THEN NULL ELSE now() END)
+        RETURNING *
       `;
 
 			const hash = bcrypt.hashSync(
@@ -54,6 +80,7 @@ class UserStore {
 				user.martial_art,
 				user.experience,
 				user.current_courses || [],
+				user.learning_interest || null,
 			]);
 
 			// Create privacy settings for new user
@@ -647,8 +674,10 @@ function handleUserErrors(user) {
 		is_admin: Joi.boolean().default(false),
 		city: Joi.string().required(),
 		country: Joi.string().required(),
-		martial_art: Joi.string().required(),
-		experience: Joi.number().integer().min(0).required(),
+		// Sign-up no longer asks it (it asks learning_interest); Settings still can
+		martial_art: Joi.string().allow('').required(),
+		experience: Joi.number().integer().min(0).max(100).required(),
+		learning_interest: Joi.string().valid(...LEARNING_INTERESTS).allow(null).optional(),
 		current_courses: Joi.array().items(Joi.number().integer()).default([]),
 		privacy: Joi.object({
 			profile: Joi.string().valid('public', 'private').default('public'),
@@ -659,4 +688,4 @@ function handleUserErrors(user) {
 	return userSchema.validate(user);
 }
 
-module.exports = { UserStore, handleUserErrors };
+module.exports = { UserStore, handleUserErrors, LEARNING_INTERESTS };

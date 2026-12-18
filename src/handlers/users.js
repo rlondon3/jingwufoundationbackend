@@ -1,6 +1,6 @@
 require('dotenv').config();
 const { handleInviteSignup } = require('./playlists');
-const { UserStore, handleUserErrors } = require('../models/user');
+const { UserStore, handleUserErrors, LEARNING_INTERESTS } = require('../models/user');
 const { CourseStore } = require('../models/course');
 const { MembershipStore } = require('../models/membership');
 const { cancelMembershipsForDeletedAccount } = require('./membership');
@@ -131,8 +131,9 @@ const users_route = (app) => {
 			is_admin: req.body.is_admin || false,
 			city: req.body.city,
 			country: req.body.country,
-			martial_art: req.body.martial_art,
-			experience: req.body.experience || 0,
+			martial_art: req.body.martial_art || '',
+			experience: parseInt(req.body.experience, 10) || 0,
+			learning_interest: req.body.learning_interest || null,
 			current_courses: req.body.current_courses || [],
 			privacy: {
 				profile: req.body.privacy?.profile || 'public',
@@ -929,11 +930,45 @@ const users_route = (app) => {
 		requireAdmin,
 	} = require('../middleware/auth');
 
+	/**
+	 * A member's answer to "What would you like to learn?" (the sign-in pop-up)
+	 * PUT /user/:id/learning-interest { interest }
+	 */
+	const setLearningInterest = async (req, res) => {
+		const interest = req.body?.interest;
+		if (!LEARNING_INTERESTS.includes(interest)) {
+			return res.status(400).json({ error: 'Choose Xingyiquan, Taijiquan, Neigong or Not sure' });
+		}
+		try {
+			const saved = await store.setLearningInterest(parseInt(req.params.id, 10), interest);
+			if (!saved) return res.status(404).json({ error: 'User not found' });
+			return res.status(200).json(saved);
+		} catch (error) {
+			console.error('Set learning interest error:', error);
+			return res.status(500).json({ error: 'Failed to save your answer' });
+		}
+	};
+
+	/**
+	 * Admin: how many members want to learn each art
+	 * GET /admin/learning-interests
+	 */
+	const learningInterestCounts = async (req, res) => {
+		try {
+			return res.status(200).json(await store.learningInterestCounts());
+		} catch (error) {
+			console.error('Learning interest counts error:', error);
+			return res.status(500).json({ error: 'Failed to load learning interests' });
+		}
+	};
+
 	// Define routes
 	app.post('/verify/users', authenticationToken, index);
 	app.post('/verify/user/:id', authenticationToken, show);
 	app.post('/create/user', create);
 	app.put('/user/:id', authenticateUserId, update);
+	app.put('/user/:id/learning-interest', authenticateUserId, setLearningInterest);
+	app.get('/admin/learning-interests', authenticationToken, requireAdmin, learningInterestCounts);
 	app.delete('/user/:id', authenticateUserId, deleteUser);
 	app.post('/user/authenticate', authenticate);
 
