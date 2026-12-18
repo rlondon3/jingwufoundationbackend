@@ -59,6 +59,10 @@ class BlogStore {
 				params.push(filters.status);
 			}
 
+			// Private (e-learning only) articles are left out unless asked for:
+			// only the admin list and the members' route include them
+			if (!filters.includePrivate) conditions.push(`bp.visibility = 'public'`);
+
 			// Filter by tags
 			if (filters.tags && filters.tags.length > 0) {
 				conditions.push(`bp.id IN (
@@ -137,7 +141,7 @@ class BlogStore {
 	/**
 	 * Get blog post by slug for public access
 	 */
-	async getBySlug(slug) {
+	async getBySlug(slug, { includePrivate = false } = {}) {
 		try {
 			const sql = `
 				SELECT 
@@ -148,10 +152,10 @@ class BlogStore {
 				FROM blog_posts bp
 				LEFT JOIN blog_tags bt ON bp.id = bt.post_id
 				LEFT JOIN blog_media bm ON bp.id = bm.post_id
-				WHERE bp.slug = $1 AND bp.status = 'published'
+				WHERE bp.slug = $1 AND bp.status = 'published' AND (bp.visibility = 'public' OR $2::boolean)
 				GROUP BY bp.id
 			`;
-			const res = await this.pool.query(sql, [slug]);
+			const res = await this.pool.query(sql, [slug, includePrivate]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Can't find blog post by slug: ${error}`);
@@ -183,13 +187,13 @@ class BlogStore {
 	/**
 	 * The current slug of the published post that used to live at oldSlug
 	 */
-	async findRedirect(oldSlug) {
+	async findRedirect(oldSlug, { includePrivate = false } = {}) {
 		try {
 			const res = await this.pool.query(
 				`SELECT bp.slug FROM blog_slug_redirects r
 				 JOIN blog_posts bp ON bp.id = r.post_id
-				 WHERE r.old_slug = $1 AND bp.status = 'published'`,
-				[oldSlug]
+				 WHERE r.old_slug = $1 AND bp.status = 'published' AND (bp.visibility = 'public' OR $2::boolean)`,
+				[oldSlug, includePrivate]
 			);
 			return res.rows[0]?.slug || null;
 		} catch (error) {
@@ -252,8 +256,8 @@ class BlogStore {
 			const postSql = `
 				INSERT INTO blog_posts 
 				(title, content, excerpt, author, banner_image, slug, meta_description, status, published_at,
-				 banner_focus) 
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10, '50% 50%')) 
+				 banner_focus, visibility) 
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10, '50% 50%'), COALESCE($11, 'public')) 
 				RETURNING *
 			`;
 
@@ -270,6 +274,7 @@ class BlogStore {
 				post.status || 'draft',
 				publishedAt,
 				post.banner_focus || null,
+				post.visibility || null,
 			]);
 
 			const newPost = postRes.rows[0];
@@ -338,6 +343,7 @@ class BlogStore {
 					status = $8,
 					published_at = $9,
 					banner_focus = COALESCE($10, banner_focus),
+					visibility = COALESCE($12, visibility),
 					updated_at = CURRENT_TIMESTAMP
 				WHERE id = $11 
 				RETURNING *
@@ -355,6 +361,7 @@ class BlogStore {
 				publishedAt,
 				post.banner_focus || null,
 				id,
+				post.visibility || null,
 			]);
 
 			// Update tags
@@ -482,7 +489,7 @@ class BlogStore {
 					COUNT(*) as post_count
 				FROM blog_tags bt
 				JOIN blog_posts bp ON bt.post_id = bp.id
-				WHERE bp.status = 'published'
+				WHERE bp.status = 'published' AND bp.visibility = 'public'
 				GROUP BY tag_name
 				ORDER BY post_count DESC, tag_name ASC
 			`;
@@ -508,6 +515,9 @@ class BlogStore {
 /**
  * Validation schema for blog posts
  */
+/** Who can read a published article (see the article-visibility migration) */
+const VISIBILITIES = ['public', 'signed_in', 'series_pass'];
+
 function handleBlogErrors(post) {
 	const blogSchema = Joi.object({
 		title: Joi.string().min(1).max(200).required(),
@@ -519,6 +529,7 @@ function handleBlogErrors(post) {
 		banner_focus: Joi.string().pattern(/^\d{1,3}% \d{1,3}%$/),
 		meta_description: Joi.string().max(160).allow(''),
 		status: Joi.string().valid('draft', 'published').default('draft'),
+		visibility: Joi.string().valid(...VISIBILITIES),
 		tags: Joi.array().items(Joi.string().max(50)).default([]),
 		media: Joi.array()
 			.items(
@@ -534,4 +545,4 @@ function handleBlogErrors(post) {
 	return blogSchema.validate(post);
 }
 
-module.exports = { BlogStore, handleBlogErrors };
+module.exports = { BlogStore, handleBlogErrors, VISIBILITIES };

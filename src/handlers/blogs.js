@@ -1,5 +1,6 @@
 require('dotenv').config();
 const { BlogStore, handleBlogErrors } = require('../models/blog');
+const { MembershipStore } = require('../models/membership');
 
 /**
  * Blog route handler - manages all blog-related endpoints
@@ -16,6 +17,7 @@ const blog_route = (app) => {
 		try {
 			const filters = {
 				status: req.query.status,
+				includePrivate: true,
 				tags: req.query.tags ? req.query.tags.split(',') : undefined,
 				search: req.query.search,
 				limit: req.query.limit ? parseInt(req.query.limit) : undefined,
@@ -93,6 +95,7 @@ const blog_route = (app) => {
 				banner_focus: req.body.banner_focus,
 				meta_description: req.body.meta_description,
 				status: req.body.status || 'draft',
+				visibility: req.body.visibility,
 				tags: req.body.tags || [],
 				media: req.body.media || [],
 			};
@@ -131,6 +134,7 @@ const blog_route = (app) => {
 				banner_focus: req.body.banner_focus,
 				meta_description: req.body.meta_description,
 				status: req.body.status,
+				visibility: req.body.visibility,
 				tags: req.body.tags,
 				media: req.body.media,
 			};
@@ -387,6 +391,40 @@ const blog_route = (app) => {
 	);
 
 	// Public routes
+	/**
+	 * An article inside the e-learning: GET /members/articles/:slug, signed in.
+	 * Public and "signed in" articles open for anyone signed in; Series Pass
+	 * articles only for members with access (and admins). Others get 403 with
+	 * just the title, so the page can offer the Series Pass.
+	 */
+	app.get('/members/articles/:slug', authenticationToken, async (req, res) => {
+		try {
+			const post = await store.getBySlug(req.params.slug, { includePrivate: true });
+			if (!post) {
+				const moved = await store.findRedirect(req.params.slug, { includePrivate: true });
+				if (moved) return res.status(200).json({ moved });
+				return res.status(404).json({ error: 'Article not found' });
+			}
+			if (post.visibility === 'series_pass' && !req.user?.is_admin) {
+				const member = await new MembershipStore(pool).hasAccess(req.user.id);
+				if (!member) {
+					return res.status(403).json({
+						error: 'This article is for Series Pass members.',
+						needs: 'series_pass',
+						title: post.title,
+						excerpt: post.excerpt,
+						banner_image: post.banner_image,
+						banner_focus: post.banner_focus,
+					});
+				}
+			}
+			return res.status(200).json(post);
+		} catch (error) {
+			console.error('Members article error:', error);
+			return res.status(500).json({ error: 'Failed to retrieve the article' });
+		}
+	});
+
 	app.get('/blog/posts', getPublishedPosts);
 	app.get('/blog/post/:slug', getBySlug);
 	app.get('/blog/redirect/:slug', getRedirect);
