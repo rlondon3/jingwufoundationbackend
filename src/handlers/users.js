@@ -18,6 +18,9 @@ const forViewer = (user, viewer) => {
 	if (!viewer?.is_admin && String(viewer?.id) !== String(visible.id)) {
 		delete visible.email;
 		delete visible.newsletter_unsubscribed_at;
+		// "What would you like to learn?" is for the admin only
+		delete visible.learning_interest;
+		delete visible.learning_interest_at;
 	}
 	return visible;
 };
