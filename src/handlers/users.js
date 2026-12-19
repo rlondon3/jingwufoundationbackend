@@ -982,6 +982,25 @@ const users_route = (app) => {
 			return res.status(500).json({ error: 'Failed to load members' });
 		}
 	});
+	// The website pings this about once a minute while a signed-in member has it open
+	app.post('/me/heartbeat', authenticationToken, async (req, res) => {
+		try {
+			await store.touchLastSeen(req.user.id);
+			return res.status(204).end();
+		} catch (error) {
+			console.error('Heartbeat error:', error);
+			return res.status(500).json({ error: 'Failed to record activity' });
+		}
+	});
+	// Admin: members online now and online today, with who
+	app.get('/admin/presence', authenticationToken, requireAdmin, async (req, res) => {
+		try {
+			return res.status(200).json(await store.presence());
+		} catch (error) {
+			console.error('Presence error:', error);
+			return res.status(500).json({ error: 'Failed to load who is online' });
+		}
+	});
 	app.delete('/user/:id', authenticateUserId, deleteUser);
 	app.post('/user/authenticate', authenticate);
 

@@ -8,6 +8,9 @@ const { SALT_ROUNDS, PEPPER } = process.env;
 /** "What would you like to learn?": sign-up and the sign-in pop-up */
 const LEARNING_INTERESTS = ['xingyiquan', 'taijiquan', 'neigong', 'not_sure'];
 
+/** Seen this recently counts as online now (the website pings every minute) */
+const ONLINE_MINUTES = 2;
+
 class UserStore {
 	constructor(pool) {
 		this.pool = pool;
@@ -53,6 +56,29 @@ class UserStore {
 			interest === 'unanswered' ? [] : [interest]
 		);
 		return res.rows;
+	}
+
+	/** A signed-in member has the site open (the website pings about once a minute) */
+	async touchLastSeen(userId) {
+		await this.pool.query('UPDATE users SET last_seen_at = NOW() WHERE id = $1', [userId]);
+	}
+
+	/**
+	 * Members seen today (since midnight Pacific), most recent first, and those
+	 * online now: seen within the last ONLINE_MINUTES. Admins not counted.
+	 */
+	async presence() {
+		const res = await this.pool.query(
+			`SELECT id, name, username, email, avatar, last_seen_at,
+			        last_seen_at >= NOW() - make_interval(mins => $1) AS online
+			 FROM users
+			 WHERE NOT is_admin
+			   AND last_seen_at >= (date_trunc('day', NOW() AT TIME ZONE 'America/Los_Angeles') AT TIME ZONE 'America/Los_Angeles')
+			 ORDER BY last_seen_at DESC`,
+			[ONLINE_MINUTES]
+		);
+		const today = res.rows.map(({ online, ...u }) => u);
+		return { online: today.filter((_, i) => res.rows[i].online), today, online_minutes: ONLINE_MINUTES };
 	}
 
 	/** How many members chose each, plus those who haven't answered (admins not counted) */
