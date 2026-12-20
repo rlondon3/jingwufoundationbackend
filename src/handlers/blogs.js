@@ -14,6 +14,13 @@ const blog_route = (app) => {
 		if (post.linked_playlist_id) {
 			const r = await pool.query('SELECT 1 FROM playlists WHERE id = $1', [post.linked_playlist_id]);
 			if (!r.rowCount) return 'That playlist no longer exists';
+			if (post.playlist_after_video_id) {
+				const v = await pool.query('SELECT 1 FROM playlist_videos WHERE id = $1 AND playlist_id = $2', [
+					post.playlist_after_video_id,
+					post.linked_playlist_id,
+				]);
+				if (!v.rowCount) return 'That video is no longer in the playlist';
+			}
 		}
 		if (post.linked_course_id) {
 			const r = await pool.query('SELECT 1 FROM courses WHERE id = $1 AND is_series', [post.linked_course_id]);
@@ -124,6 +131,7 @@ const blog_route = (app) => {
 				visibility: req.body.visibility,
 				linked_playlist_id: req.body.linked_playlist_id,
 				linked_course_id: req.body.linked_course_id,
+				playlist_after_video_id: req.body.playlist_after_video_id,
 				tags: req.body.tags || [],
 				media: req.body.media || [],
 			};
@@ -167,6 +175,7 @@ const blog_route = (app) => {
 				visibility: req.body.visibility,
 				linked_playlist_id: req.body.linked_playlist_id,
 				linked_course_id: req.body.linked_course_id,
+				playlist_after_video_id: req.body.playlist_after_video_id,
 				tags: req.body.tags,
 				media: req.body.media,
 			};
@@ -413,7 +422,13 @@ const blog_route = (app) => {
 	app.get('/admin/blog/link-options', authenticationToken, requireAdmin, async (req, res) => {
 		try {
 			const [playlists, series] = await Promise.all([
-				pool.query(`SELECT id, title, status = 'published' AS published FROM playlists ORDER BY title`),
+				pool.query(
+					`SELECT p.id, p.title, p.status = 'published' AS published,
+					        COALESCE(json_agg(json_build_object('id', v.id, 'title', v.title) ORDER BY v.position, v.id)
+					                 FILTER (WHERE v.id IS NOT NULL), '[]') AS videos
+					 FROM playlists p LEFT JOIN playlist_videos v ON v.playlist_id = p.id
+					 GROUP BY p.id ORDER BY p.title`
+				),
 				pool.query(`SELECT id, title, is_published AS published FROM courses WHERE is_series ORDER BY title`),
 			]);
 			return res.status(200).json({ playlists: playlists.rows, series: series.rows });

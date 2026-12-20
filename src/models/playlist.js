@@ -209,6 +209,8 @@ class PlaylistStore {
 			if (!Number.isInteger(moveTo)) throw new PlaylistError('playlist_id must be a playlist id');
 			const exists = await this.pool.query('SELECT 1 FROM playlists WHERE id = $1', [moveTo]);
 			if (!exists.rowCount) throw new PlaylistError('Playlist not found', 404);
+			// Leaving its playlist: articles placed after it stay put there
+			if (moveTo !== cur.playlist_id) await this.keepArticlesInPlace(id);
 		}
 
 		const replacing = !!(data.link || data.video_url);
@@ -279,7 +281,24 @@ class PlaylistStore {
 		return adminVideo(res.rows[0]);
 	}
 
+	/**
+	 * Articles placed after this video stay where they are in its playlist
+	 * (after the video before it, or at the start) when it is deleted or moved
+	 */
+	async keepArticlesInPlace(videoId) {
+		await this.pool.query(
+			`UPDATE blog_posts SET playlist_after_video_id = (
+			   SELECT pv.id FROM playlist_videos pv JOIN playlist_videos me ON me.id = $1
+			   WHERE pv.playlist_id = me.playlist_id AND pv.id <> me.id
+			     AND (pv.position, pv.id) < (me.position, me.id)
+			   ORDER BY pv.position DESC, pv.id DESC LIMIT 1)
+			 WHERE playlist_after_video_id = $1`,
+			[videoId]
+		);
+	}
+
 	async deleteVideo(id) {
+		await this.keepArticlesInPlace(id);
 		const res = await this.pool.query('DELETE FROM playlist_videos WHERE id = $1 RETURNING private_id', [id]);
 		if (!res.rowCount) throw new PlaylistError('Video not found', 404);
 		await destroyCopies([res.rows[0].private_id]);
@@ -396,6 +415,18 @@ class PlaylistStore {
 			)
 		).rows;
 
+		// Articles placed in these playlists (published ones), each after a video or at the start
+		const articles = (
+			await this.pool.query(
+				`SELECT id, title, slug, excerpt, visibility, linked_playlist_id AS playlist_id,
+				        playlist_after_video_id AS after_video_id
+				 FROM blog_posts
+				 WHERE status = 'published' AND linked_playlist_id = ANY($1)
+				 ORDER BY COALESCE(published_at, created_at), id`,
+				[playlists.map((p) => p.id)]
+			)
+		).rows;
+
 		let featured = null;
 		const result = playlists.map((p) => {
 			const unlocked = isAdmin || hasPass || p.unlocked;
@@ -428,6 +459,9 @@ class PlaylistStore {
 				unlocked,
 				locked_count: list.filter((v) => v.locked).length,
 				videos: list,
+				articles: articles
+					.filter((a) => a.playlist_id === p.id)
+					.map(({ playlist_id: _p, ...a }) => ({ ...a, locked: a.visibility === 'series_pass' && !(isAdmin || hasPass) })),
 			};
 		});
 		return { playlists: result, featured_video_id: featured };

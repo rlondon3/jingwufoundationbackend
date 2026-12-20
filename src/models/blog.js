@@ -256,8 +256,8 @@ class BlogStore {
 			const postSql = `
 				INSERT INTO blog_posts 
 				(title, content, excerpt, author, banner_image, slug, meta_description, status, published_at,
-				 banner_focus, visibility, linked_playlist_id, linked_course_id) 
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10, '50% 50%'), COALESCE($11, 'public'), $12, $13) 
+				 banner_focus, visibility, linked_playlist_id, linked_course_id, playlist_after_video_id) 
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10, '50% 50%'), COALESCE($11, 'public'), $12, $13, $14) 
 				RETURNING *
 			`;
 
@@ -277,6 +277,7 @@ class BlogStore {
 				post.visibility || null,
 				post.linked_playlist_id || null,
 				post.linked_course_id || null,
+				(post.linked_playlist_id && post.playlist_after_video_id) || null,
 			]);
 
 			const newPost = postRes.rows[0];
@@ -349,6 +350,7 @@ class BlogStore {
 					-- The link changes only when the editor sends it (null = no link)
 					linked_playlist_id = CASE WHEN $13 THEN $14::int ELSE linked_playlist_id END,
 					linked_course_id = CASE WHEN $13 THEN $15::int ELSE linked_course_id END,
+					playlist_after_video_id = CASE WHEN $13 THEN $16::int ELSE playlist_after_video_id END,
 					updated_at = CURRENT_TIMESTAMP
 				WHERE id = $11 
 				RETURNING *
@@ -370,6 +372,7 @@ class BlogStore {
 				post.linked_playlist_id !== undefined || post.linked_course_id !== undefined,
 				post.linked_playlist_id || null,
 				post.linked_course_id || null,
+				(post.linked_playlist_id && post.playlist_after_video_id) || null,
 			]);
 
 			// Update tags
@@ -541,6 +544,8 @@ function handleBlogErrors(post) {
 		// Optional: the one playlist or Series the article belongs to
 		linked_playlist_id: Joi.number().integer().positive().allow(null),
 		linked_course_id: Joi.number().integer().positive().allow(null),
+		// Its place in the playlist: after this video (null = at the start)
+		playlist_after_video_id: Joi.number().integer().positive().allow(null),
 		tags: Joi.array().items(Joi.string().max(50)).default([]),
 		media: Joi.array()
 			.items(
