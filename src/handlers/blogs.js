@@ -9,6 +9,32 @@ const blog_route = (app) => {
 	const pool = app.locals.pool;
 	const store = new BlogStore(pool);
 
+	/** The playlist or Series an article is linked to must exist (and a Series must be a Series) */
+	const checkLink = async (post) => {
+		if (post.linked_playlist_id) {
+			const r = await pool.query('SELECT 1 FROM playlists WHERE id = $1', [post.linked_playlist_id]);
+			if (!r.rowCount) return 'That playlist no longer exists';
+		}
+		if (post.linked_course_id) {
+			const r = await pool.query('SELECT 1 FROM courses WHERE id = $1 AND is_series', [post.linked_course_id]);
+			if (!r.rowCount) return 'That Series no longer exists';
+		}
+		return null;
+	};
+
+	/** { kind, id, title } of what an article is linked to, or null */
+	const linkOf = async (post) => {
+		if (post.linked_playlist_id) {
+			const r = await pool.query('SELECT id, title FROM playlists WHERE id = $1', [post.linked_playlist_id]);
+			return r.rows[0] ? { kind: 'playlist', ...r.rows[0] } : null;
+		}
+		if (post.linked_course_id) {
+			const r = await pool.query('SELECT id, title FROM courses WHERE id = $1', [post.linked_course_id]);
+			return r.rows[0] ? { kind: 'series', ...r.rows[0] } : null;
+		}
+		return null;
+	};
+
 	/**
 	 * Get all blog posts (admin endpoint with filtering)
 	 * GET /admin/blog/posts - requires admin authentication
@@ -96,6 +122,8 @@ const blog_route = (app) => {
 				meta_description: req.body.meta_description,
 				status: req.body.status || 'draft',
 				visibility: req.body.visibility,
+				linked_playlist_id: req.body.linked_playlist_id,
+				linked_course_id: req.body.linked_course_id,
 				tags: req.body.tags || [],
 				media: req.body.media || [],
 			};
@@ -105,6 +133,8 @@ const blog_route = (app) => {
 			if (error) {
 				return res.status(400).json({ error: error.details[0].message });
 			}
+			const linkError = await checkLink(post);
+			if (linkError) return res.status(400).json({ error: linkError });
 
 			const newPost = await store.create(post);
 			return res.status(201).json({
@@ -135,6 +165,8 @@ const blog_route = (app) => {
 				meta_description: req.body.meta_description,
 				status: req.body.status,
 				visibility: req.body.visibility,
+				linked_playlist_id: req.body.linked_playlist_id,
+				linked_course_id: req.body.linked_course_id,
 				tags: req.body.tags,
 				media: req.body.media,
 			};
@@ -144,6 +176,8 @@ const blog_route = (app) => {
 			if (error) {
 				return res.status(400).json({ error: error.details[0].message });
 			}
+			const linkError = await checkLink(post);
+			if (linkError) return res.status(400).json({ error: linkError });
 
 			const updatedPost = await store.update(post, postId);
 			if (!updatedPost) {
@@ -372,6 +406,23 @@ const blog_route = (app) => {
 	const { authenticationToken, requireAdmin } = require('../middleware/auth');
 
 	// Admin routes (protected)
+	/**
+	 * GET /admin/blog/link-options: the playlists and Series an article can be
+	 * linked to (drafts included, marked), for the editor's "Link to" choice
+	 */
+	app.get('/admin/blog/link-options', authenticationToken, requireAdmin, async (req, res) => {
+		try {
+			const [playlists, series] = await Promise.all([
+				pool.query(`SELECT id, title, status = 'published' AS published FROM playlists ORDER BY title`),
+				pool.query(`SELECT id, title, is_published AS published FROM courses WHERE is_series ORDER BY title`),
+			]);
+			return res.status(200).json({ playlists: playlists.rows, series: series.rows });
+		} catch (error) {
+			console.error('Article link options error:', error);
+			return res.status(500).json({ error: 'Failed to load the playlists and Series' });
+		}
+	});
+
 	app.get('/admin/blog/posts', authenticationToken, requireAdmin, index);
 	app.get('/admin/blog/post/:id', authenticationToken, requireAdmin, show);
 	app.post('/admin/blog/post', authenticationToken, requireAdmin, create);
@@ -400,7 +451,8 @@ const blog_route = (app) => {
 		try {
 			const pass = req.user?.is_admin || (await new MembershipStore(pool).hasAccess(req.user.id));
 			const result = await pool.query(
-				`SELECT id, title, slug, excerpt, banner_image, banner_focus, visibility, published_at, created_at
+				`SELECT id, title, slug, excerpt, banner_image, banner_focus, visibility, published_at, created_at,
+				        linked_playlist_id, linked_course_id
 				 FROM blog_posts
 				 WHERE status = 'published' AND visibility = ANY($1)
 				 ORDER BY COALESCE(published_at, created_at) DESC`,
@@ -419,6 +471,32 @@ const blog_route = (app) => {
 	 * articles only for members with access (and admins). Others get 403 with
 	 * just the title, so the page can offer the Series Pass.
 	 */
+	/**
+	 * GET /members/articles/linked?playlist=ID or ?series=ID: the published
+	 * articles linked to that playlist or Series, oldest first. Series Pass
+	 * articles are listed for everyone, marked locked for those without access.
+	 */
+	app.get('/members/articles/linked', authenticationToken, async (req, res) => {
+		try {
+			const playlist = Number(req.query.playlist) || null;
+			const series = Number(req.query.series) || null;
+			if (!playlist === !series) return res.status(400).json({ error: 'Give a playlist or a series' });
+			const pass = req.user?.is_admin || (await new MembershipStore(pool).hasAccess(req.user.id));
+			const result = await pool.query(
+				`SELECT id, title, slug, excerpt, visibility, published_at
+				 FROM blog_posts
+				 WHERE status = 'published' AND ${playlist ? 'linked_playlist_id' : 'linked_course_id'} = $1
+				 ORDER BY COALESCE(published_at, created_at)`,
+				[playlist || series]
+			);
+			const articles = result.rows.map((a) => ({ ...a, locked: a.visibility === 'series_pass' && !pass }));
+			return res.status(200).json({ articles });
+		} catch (error) {
+			console.error('Linked articles error:', error);
+			return res.status(500).json({ error: 'Failed to retrieve the articles' });
+		}
+	});
+
 	app.get('/members/articles/:slug', authenticationToken, async (req, res) => {
 		try {
 			const post = await store.getBySlug(req.params.slug, { includePrivate: true });
@@ -440,7 +518,7 @@ const blog_route = (app) => {
 					});
 				}
 			}
-			return res.status(200).json(post);
+			return res.status(200).json({ ...post, linked: await linkOf(post) });
 		} catch (error) {
 			console.error('Members article error:', error);
 			return res.status(500).json({ error: 'Failed to retrieve the article' });

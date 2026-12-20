@@ -256,8 +256,8 @@ class BlogStore {
 			const postSql = `
 				INSERT INTO blog_posts 
 				(title, content, excerpt, author, banner_image, slug, meta_description, status, published_at,
-				 banner_focus, visibility) 
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10, '50% 50%'), COALESCE($11, 'public')) 
+				 banner_focus, visibility, linked_playlist_id, linked_course_id) 
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10, '50% 50%'), COALESCE($11, 'public'), $12, $13) 
 				RETURNING *
 			`;
 
@@ -275,6 +275,8 @@ class BlogStore {
 				publishedAt,
 				post.banner_focus || null,
 				post.visibility || null,
+				post.linked_playlist_id || null,
+				post.linked_course_id || null,
 			]);
 
 			const newPost = postRes.rows[0];
@@ -344,6 +346,9 @@ class BlogStore {
 					published_at = $9,
 					banner_focus = COALESCE($10, banner_focus),
 					visibility = COALESCE($12, visibility),
+					-- The link changes only when the editor sends it (null = no link)
+					linked_playlist_id = CASE WHEN $13 THEN $14::int ELSE linked_playlist_id END,
+					linked_course_id = CASE WHEN $13 THEN $15::int ELSE linked_course_id END,
 					updated_at = CURRENT_TIMESTAMP
 				WHERE id = $11 
 				RETURNING *
@@ -362,6 +367,9 @@ class BlogStore {
 				post.banner_focus || null,
 				id,
 				post.visibility || null,
+				post.linked_playlist_id !== undefined || post.linked_course_id !== undefined,
+				post.linked_playlist_id || null,
+				post.linked_course_id || null,
 			]);
 
 			// Update tags
@@ -530,6 +538,9 @@ function handleBlogErrors(post) {
 		meta_description: Joi.string().max(160).allow(''),
 		status: Joi.string().valid('draft', 'published').default('draft'),
 		visibility: Joi.string().valid(...VISIBILITIES),
+		// Optional: the one playlist or Series the article belongs to
+		linked_playlist_id: Joi.number().integer().positive().allow(null),
+		linked_course_id: Joi.number().integer().positive().allow(null),
 		tags: Joi.array().items(Joi.string().max(50)).default([]),
 		media: Joi.array()
 			.items(
@@ -540,7 +551,11 @@ function handleBlogErrors(post) {
 				})
 			)
 			.default([]),
-	});
+	}).custom((v, h) =>
+		v.linked_playlist_id && v.linked_course_id
+			? h.message('Link the article to a playlist or a Series, not both')
+			: v
+	);
 
 	return blogSchema.validate(post);
 }
