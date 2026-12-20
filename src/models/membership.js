@@ -47,6 +47,15 @@ const stripePeriod = (sub) => {
 	};
 };
 
+/** The plan a PayPal membership was bought on ('y' in its custom_id = yearly) */
+const paypalMembershipPlan = (sub) => {
+	try {
+		return JSON.parse(sub?.custom_id || '').p === 'y' ? 'yearly' : 'monthly';
+	} catch {
+		return 'monthly';
+	}
+};
+
 /** The membership's details from a PayPal custom_id, or null if it isn't one */
 const paypalMembershipUser = (sub) => {
 	try {
@@ -57,11 +66,14 @@ const paypalMembershipUser = (sub) => {
 	}
 };
 
-const addMonth = (date) => {
+const addMonth = (date, months = 1) => {
 	const d = new Date(date);
-	d.setMonth(d.getMonth() + 1);
+	d.setMonth(d.getMonth() + months);
 	return d;
 };
+
+/** How many course switches a monthly member gets in 12 months */
+const SWITCHES_PER_YEAR = 3;
 
 class MembershipStore {
 	constructor(pool) {
@@ -84,17 +96,36 @@ class MembershipStore {
 		);
 	}
 
-	/** { enabled, price_cents }: members can join only when enabled with a price */
+	/**
+	 * { enabled, price_cents (monthly), yearly_price_cents }: members can join a
+	 * plan only when the Pass is enabled and that plan has a price
+	 */
 	async settings() {
-		const [enabled, price] = await Promise.all([
+		const [enabled, price, yearly] = await Promise.all([
 			this.getSetting('membership_enabled'),
 			this.getSetting('membership_price_cents'),
+			this.getSetting('membership_yearly_price_cents'),
 		]);
+		const on = enabled === 'true';
 		const price_cents = Number(price) || 0;
-		return { enabled: enabled === 'true', price_cents, available: enabled === 'true' && price_cents > 0 };
+		const yearly_price_cents = Number(yearly) || 0;
+		return {
+			enabled: on,
+			price_cents,
+			yearly_price_cents,
+			available: on && price_cents > 0,
+			yearly_available: on && yearly_price_cents > 0,
+		};
 	}
 
-	async saveSettings({ enabled, price_cents }) {
+	async saveSettings({ enabled, price_cents, yearly_price_cents }) {
+		if (yearly_price_cents !== undefined) {
+			const cents = Number(yearly_price_cents);
+			if (!Number.isInteger(cents) || cents < 100 || cents > 1000000) {
+				throw Object.assign(new Error('The yearly price must be between $1 and $10,000.'), { status: 400 });
+			}
+			await this.setSetting('membership_yearly_price_cents', cents, 'Series Pass yearly price, in cents');
+		}
 		if (price_cents !== undefined) {
 			const cents = Number(price_cents);
 			if (!Number.isInteger(cents) || cents < 100 || cents > 100000) {
@@ -116,7 +147,7 @@ class MembershipStore {
 			`SELECT s.*, ${ACCESS_SQL} AS has_access
 			 FROM subscriptions s
 			 WHERE s.user_id = $1 AND s.subscription_type = $2
-			 ORDER BY ${ACCESS_SQL} DESC, s.current_period_end DESC NULLS LAST, s.id DESC
+			 ORDER BY ${ACCESS_SQL} DESC, (s.plan = 'yearly') DESC NULLS LAST, s.current_period_end DESC NULLS LAST, s.id DESC
 			 LIMIT 1`,
 			[userId, KIND]
 		);
@@ -127,31 +158,194 @@ class MembershipStore {
 		return !!(await this.current(userId))?.has_access;
 	}
 
+	/** 'yearly' or 'monthly' while the Pass gives access, else null */
+	async planWithAccess(userId) {
+		const row = await this.current(userId);
+		return row?.has_access ? (row.plan === 'yearly' ? 'yearly' : 'monthly') : null;
+	}
+
 	/**
-	 * Make the user's Series enrollments match their membership: enroll a
-	 * member in every published Series (reactivating paused ones), or pause
-	 * what the membership granted.
+	 * Make the user's enrollments match their Pass:
+	 * - yearly: every published course (not Coming soon), whole;
+	 * - monthly: every published Series, whole, and the courses they chose,
+	 *   as far as released (the current choice releases a module a month);
+	 * - no Pass: everything the Pass granted is paused (kept, never deleted).
+	 * Courses bought outright are never touched.
 	 */
 	async syncAccess(userId) {
-		if (await this.hasAccess(userId)) {
-			await this.pool.query(
-				`INSERT INTO user_courses (user_id, course_id, start_date, progress, is_active, granted_by_membership)
-				 SELECT $1, c.id, CURRENT_DATE, 0, true, true
+		const plan = await this.planWithAccess(userId);
+		await this.releaseModules(userId, plan === 'monthly');
+		const grant = (whereSql, modulesSql) =>
+			this.pool.query(
+				`INSERT INTO user_courses (user_id, course_id, start_date, progress, is_active, granted_by_membership, membership_modules)
+				 SELECT $1, c.id, CURRENT_DATE, 0, true, true, ${modulesSql}
 				 FROM courses c
-				 WHERE c.is_series AND c.is_published AND NOT COALESCE(c.coming_soon, false)
+				 WHERE c.is_published AND NOT COALESCE(c.coming_soon, false) AND ${whereSql}
 				 ON CONFLICT (user_id, course_id) DO UPDATE
-				   SET is_active = true, updated_at = CURRENT_TIMESTAMP
-				   WHERE user_courses.granted_by_membership AND NOT user_courses.is_active`,
+				   SET is_active = true, membership_modules = EXCLUDED.membership_modules, updated_at = CURRENT_TIMESTAMP
+				   WHERE user_courses.granted_by_membership`,
 				[userId]
 			);
-			return true;
+		if (plan === 'yearly') {
+			await grant('true', 'NULL::integer');
+		} else if (plan === 'monthly') {
+			await grant('c.is_series', 'NULL::integer');
+			await grant(
+				`c.id IN (SELECT course_id FROM membership_course_choices WHERE user_id = $1) AND NOT c.is_series`,
+				`(SELECT released_modules FROM membership_course_choices WHERE user_id = $1 AND course_id = c.id)`
+			);
 		}
+		// Pause what this plan doesn't cover (all of it, without a Pass)
+		const keep =
+			plan === 'yearly'
+				? `c.is_published AND NOT COALESCE(c.coming_soon, false)`
+				: plan === 'monthly'
+					? `c.is_published AND NOT COALESCE(c.coming_soon, false)
+					   AND (c.is_series OR c.id IN (SELECT course_id FROM membership_course_choices WHERE user_id = $1))`
+					: 'false';
 		await this.pool.query(
-			`UPDATE user_courses SET is_active = false, updated_at = CURRENT_TIMESTAMP
-			 WHERE user_id = $1 AND granted_by_membership AND is_active`,
+			`UPDATE user_courses uc SET is_active = false, updated_at = CURRENT_TIMESTAMP
+			 FROM courses c
+			 WHERE c.id = uc.course_id AND uc.user_id = $1 AND uc.granted_by_membership AND uc.is_active AND NOT (${keep})`,
 			[userId]
 		);
-		return false;
+		return !!plan;
+	}
+
+	/**
+	 * A monthly member's current course: open the modules that are due (one a
+	 * month). Paused (no release date) while they have no monthly Pass; the
+	 * next module comes a month after the Pass resumes.
+	 */
+	async releaseModules(userId, active) {
+		const res = await this.pool.query(
+			'SELECT * FROM membership_course_choices WHERE user_id = $1 AND is_current',
+			[userId]
+		);
+		const choice = res.rows[0];
+		if (!choice) return;
+		if (!active) {
+			if (choice.next_release_at) {
+				await this.pool.query('UPDATE membership_course_choices SET next_release_at = NULL WHERE id = $1', [choice.id]);
+			}
+			return;
+		}
+		let released = choice.released_modules;
+		let next = choice.next_release_at ? new Date(choice.next_release_at) : addMonth(new Date());
+		while (next <= new Date()) {
+			released += 1;
+			next = addMonth(next);
+		}
+		if (released !== choice.released_modules || +next !== +new Date(choice.next_release_at || 0)) {
+			await this.pool.query('UPDATE membership_course_choices SET released_modules = $2, next_release_at = $3 WHERE id = $1', [
+				choice.id,
+				released,
+				next,
+			]);
+		}
+	}
+
+	/** A monthly member's courses: the current choice, the others they released, and switches left */
+	async courseChoices(userId) {
+		const [choices, switches] = await Promise.all([
+			this.pool.query(
+				`SELECT ch.course_id, ch.released_modules, ch.next_release_at, ch.is_current, c.title,
+				        (SELECT COUNT(*)::int FROM modules m WHERE m.course_id = ch.course_id) AS module_count
+				 FROM membership_course_choices ch JOIN courses c ON c.id = ch.course_id
+				 WHERE ch.user_id = $1 ORDER BY ch.is_current DESC, ch.created_at DESC`,
+				[userId]
+			),
+			this.pool.query(
+				`SELECT switched_at FROM membership_course_switches
+				 WHERE user_id = $1 AND switched_at > NOW() - interval '12 months' ORDER BY switched_at`,
+				[userId]
+			),
+		]);
+		const used = switches.rows.length;
+		return {
+			choices: choices.rows,
+			switches_left: Math.max(0, SWITCHES_PER_YEAR - used),
+			// When the oldest switch in the window expires, one more is free
+			next_switch_at: used >= SWITCHES_PER_YEAR ? addMonth(switches.rows[0].switched_at, 12) : null,
+		};
+	}
+
+	/** A monthly member chooses (or switches to) a course */
+	async chooseCourse(userId, courseId) {
+		const plan = await this.planWithAccess(userId);
+		if (plan !== 'monthly') {
+			throw Object.assign(new Error(plan === 'yearly' ? 'Your yearly Pass already includes every course.' : 'Choosing a course needs a monthly Series Pass.'), { status: 409 });
+		}
+		const course = (
+			await this.pool.query('SELECT id, is_published, coming_soon, is_series FROM courses WHERE id = $1', [courseId])
+		).rows[0];
+		if (!course || !course.is_published || course.coming_soon) {
+			throw Object.assign(new Error('That course is not open yet.'), { status: 404 });
+		}
+		if (course.is_series) throw Object.assign(new Error('Series are already included in your Pass.'), { status: 409 });
+		const owned = await this.pool.query(
+			'SELECT 1 FROM user_courses WHERE user_id = $1 AND course_id = $2 AND is_active AND NOT COALESCE(granted_by_membership, false)',
+			[userId, courseId]
+		);
+		if (owned.rowCount) throw Object.assign(new Error('You already have this course.'), { status: 409 });
+
+		const current = (await this.pool.query('SELECT * FROM membership_course_choices WHERE user_id = $1 AND is_current', [userId])).rows[0];
+		if (current?.course_id === courseId) return this.courseChoices(userId);
+		if (current) {
+			const { switches_left, next_switch_at } = await this.courseChoices(userId);
+			if (switches_left <= 0) {
+				throw Object.assign(
+					new Error(`You've used your ${SWITCHES_PER_YEAR} course switches for now. The next one opens ${next_switch_at.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })}.`),
+					{ status: 409 }
+				);
+			}
+		}
+		const client = await this.pool.connect();
+		try {
+			await client.query('BEGIN');
+			if (current) {
+				// The old course keeps what it released, but stops releasing
+				await client.query('UPDATE membership_course_choices SET is_current = false, next_release_at = NULL WHERE id = $1', [current.id]);
+				await client.query('INSERT INTO membership_course_switches (user_id, from_course_id, to_course_id) VALUES ($1, $2, $3)', [
+					userId,
+					current.course_id,
+					courseId,
+				]);
+			}
+			// A course chosen before picks up where it was; a new one opens its first module
+			await client.query(
+				`INSERT INTO membership_course_choices (user_id, course_id, released_modules, next_release_at, is_current)
+				 VALUES ($1, $2, 1, NOW() + interval '1 month', true)
+				 ON CONFLICT (user_id, course_id) DO UPDATE SET is_current = true, next_release_at = NOW() + interval '1 month'`,
+				[userId, courseId]
+			);
+			await client.query('COMMIT');
+		} catch (err) {
+			await client.query('ROLLBACK');
+			throw err;
+		} finally {
+			client.release();
+		}
+		await this.syncAccess(userId);
+		return this.courseChoices(userId);
+	}
+
+	/**
+	 * The module ids a student may open in a course, in order, or null for all.
+	 * Only a course the monthly Pass opened partly is limited.
+	 */
+	async openModuleIds(userId, courseId) {
+		const res = await this.pool.query(
+			`SELECT membership_modules FROM user_courses
+			 WHERE user_id = $1 AND course_id = $2 AND is_active AND granted_by_membership AND membership_modules IS NOT NULL`,
+			[userId, courseId]
+		);
+		if (!res.rows[0]) return null;
+		const modules = await this.pool.query(
+			'SELECT id FROM modules WHERE course_id = $1 ORDER BY order_sequence, id LIMIT $2',
+			[courseId, res.rows[0].membership_modules]
+		);
+		return new Set(modules.rows.map((m) => m.id));
 	}
 
 	/** Everyone with a membership, past or present: catches memberships that ran out and newly published Series */
@@ -170,17 +364,18 @@ class MembershipStore {
 	}
 
 	/** Record a membership's latest state; returns the row */
-	async record({ userId, provider, providerId, status, periodStart, periodEnd, cancelAtPeriodEnd, priceCents }) {
+	async record({ userId, provider, providerId, status, periodStart, periodEnd, cancelAtPeriodEnd, priceCents, plan = 'monthly' }) {
 		// The account was deleted (its memberships were cancelled then): nothing to record
 		const exists = await this.pool.query('SELECT 1 FROM users WHERE id = $1', [userId]);
 		if (!exists.rowCount) return null;
 		const column = provider === 'paypal' ? 'paypal_subscription_id' : 'stripe_subscription_id';
 		const res = await this.pool.query(
 			`INSERT INTO subscriptions (user_id, ${column}, subscription_type, status, current_period_start,
-			                            current_period_end, cancel_at_period_end, price_cents, metadata)
-			 VALUES ($1, $2, $3, $4, COALESCE($5, NOW()), COALESCE($6, NOW()), $7, $8, $9)
+			                            current_period_end, cancel_at_period_end, price_cents, metadata, plan)
+			 VALUES ($1, $2, $3, $4, COALESCE($5, NOW()), COALESCE($6, NOW()), $7, $8, $9, $10)
 			 ON CONFLICT (${column}) DO UPDATE SET
 			   status = EXCLUDED.status,
+			   plan = EXCLUDED.plan,
 			   current_period_start = COALESCE($5, subscriptions.current_period_start),
 			   current_period_end = COALESCE($6, subscriptions.current_period_end),
 			   cancel_at_period_end = EXCLUDED.cancel_at_period_end,
@@ -198,6 +393,7 @@ class MembershipStore {
 				!!cancelAtPeriodEnd,
 				priceCents || 0,
 				JSON.stringify({ description: 'Series Pass', provider }),
+				plan === 'yearly' ? 'yearly' : 'monthly',
 			]
 		);
 		if (!res.rows[0]) throw new Error(`Subscription ${providerId} belongs to another member`);
@@ -230,6 +426,7 @@ class MembershipStore {
 			periodEnd: period.end,
 			cancelAtPeriodEnd: sub.cancel_at_period_end,
 			priceCents: sub.items?.data?.[0]?.price?.unit_amount,
+			plan: sub.items?.data?.[0]?.price?.recurring?.interval === 'year' ? 'yearly' : 'monthly',
 		});
 	}
 
@@ -240,9 +437,11 @@ class MembershipStore {
 		const lastPaid = sub.billing_info?.last_payment?.time;
 		const next = sub.billing_info?.next_billing_time;
 		const status = normaliseStatus(sub.status);
+		const plan = paypalMembershipPlan(sub);
 		// PayPal drops next_billing_time when a subscription is cancelled; access
-		// then runs to a month after the last payment
-		const periodEnd = status === 'active' && next ? new Date(next) : lastPaid ? addMonth(lastPaid) : null;
+		// then runs to a month (or a year) after the last payment
+		const periodEnd =
+			status === 'active' && next ? new Date(next) : lastPaid ? addMonth(lastPaid, plan === 'yearly' ? 12 : 1) : null;
 		return this.record({
 			userId,
 			provider: 'paypal',
@@ -252,6 +451,7 @@ class MembershipStore {
 			periodEnd,
 			cancelAtPeriodEnd: status === 'cancelled',
 			priceCents: Math.round(Number(sub.billing_info?.last_payment?.amount?.value || 0) * 100),
+			plan,
 		});
 	}
 
@@ -262,8 +462,8 @@ class MembershipStore {
 		await this.revokeGrant(userId, { sync: false });
 		const res = await this.pool.query(
 			`INSERT INTO subscriptions (user_id, subscription_type, status, current_period_start, current_period_end,
-			                            cancel_at_period_end, price_cents, metadata)
-			 VALUES ($1, $2, $3, NOW(), $4, true, 0, $5)
+			                            cancel_at_period_end, price_cents, metadata, plan)
+			 VALUES ($1, $2, $3, NOW(), $4, true, 0, $5, 'monthly')
 			 RETURNING *`,
 			[userId, KIND, GRANTED, until, JSON.stringify({ description: 'Series Pass given by the admin', provider: 'granted', given_by: adminId })]
 		);
@@ -286,6 +486,7 @@ class MembershipStore {
 		const res = await this.pool.query(
 			`SELECT DISTINCT ON (s.user_id)
 			        s.user_id, u.name, u.email, s.status, s.current_period_end, s.cancel_at_period_end, s.price_cents,
+			        COALESCE(s.plan, 'monthly') AS plan,
 			        CASE WHEN s.status = 'granted' THEN 'granted' WHEN s.paypal_subscription_id IS NOT NULL THEN 'paypal' ELSE 'stripe' END AS provider,
 			        ${ACCESS_SQL} AS has_access, s.created_at
 			 FROM subscriptions s JOIN users u ON u.id = s.user_id
@@ -297,4 +498,4 @@ class MembershipStore {
 	}
 }
 
-module.exports = { MembershipStore, KIND, LIVE, normaliseStatus, stripePeriod, paypalMembershipUser };
+module.exports = { MembershipStore, KIND, LIVE, normaliseStatus, stripePeriod, paypalMembershipUser, paypalMembershipPlan, SWITCHES_PER_YEAR };

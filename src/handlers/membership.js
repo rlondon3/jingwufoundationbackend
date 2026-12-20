@@ -36,6 +36,7 @@ const summary = (row) =>
 		current_period_end: row.current_period_end,
 		cancel_at_period_end: !!row.cancel_at_period_end,
 		price_cents: row.price_cents,
+		plan: row.plan === 'yearly' ? 'yearly' : 'monthly',
 	};
 
 /* ─── PayPal plan: one per price, made when first needed ─── */
@@ -54,8 +55,9 @@ const paypalApi = async (path, { method = 'GET', body } = {}) => {
 };
 
 /** The PayPal plan for the current price (a new plan when the price changes; current members keep theirs) */
-const paypalPlanFor = async (store, priceCents) => {
-	const saved = JSON.parse((await store.getSetting('membership_paypal_plan')) || 'null');
+const paypalPlanFor = async (store, priceCents, yearly = false) => {
+	const key = yearly ? 'membership_paypal_plan_yearly' : 'membership_paypal_plan';
+	const saved = JSON.parse((await store.getSetting(key)) || 'null');
 	const same = saved && saved.base === PAYPAL_BASE_URL && saved.name === PRODUCT_NAME;
 	if (same && saved.price_cents === priceCents) return saved.id;
 
@@ -71,11 +73,11 @@ const paypalPlanFor = async (store, priceCents) => {
 		method: 'POST',
 		body: {
 			product_id: productId,
-			name: `${PRODUCT_NAME} – $${(priceCents / 100).toFixed(2)}/month`,
+			name: `${PRODUCT_NAME} – $${(priceCents / 100).toFixed(2)}/${yearly ? 'year' : 'month'}`,
 			status: 'ACTIVE',
 			billing_cycles: [
 				{
-					frequency: { interval_unit: 'MONTH', interval_count: 1 },
+					frequency: { interval_unit: yearly ? 'YEAR' : 'MONTH', interval_count: 1 },
 					tenure_type: 'REGULAR',
 					sequence: 1,
 					total_cycles: 0,
@@ -86,11 +88,52 @@ const paypalPlanFor = async (store, priceCents) => {
 		},
 	});
 	await store.setSetting(
-		'membership_paypal_plan',
+		key,
 		JSON.stringify({ id: plan.id, product_id: productId, price_cents: priceCents, base: PAYPAL_BASE_URL, name: PRODUCT_NAME }),
-		'PayPal plan for the Series Pass (made automatically)'
+		`PayPal plan for the ${yearly ? 'yearly' : 'monthly'} Series Pass (made automatically)`
 	);
 	return plan.id;
+};
+
+/**
+ * Yearly started: the monthly Pass stops now (yearly covers everything it
+ * did). Called after any yearly Pass is recorded.
+ */
+const endMonthlyForYearly = async (pool, userId) => {
+	if (!userId) return;
+	const res = await pool.query(
+		`SELECT * FROM subscriptions
+		 WHERE user_id = $1 AND subscription_type = $2 AND COALESCE(plan, 'monthly') = 'monthly'
+		   AND status = ANY($3) AND (stripe_subscription_id IS NOT NULL OR paypal_subscription_id IS NOT NULL)
+		   AND EXISTS (SELECT 1 FROM subscriptions y WHERE y.user_id = $1 AND y.subscription_type = $2
+		               AND y.plan = 'yearly' AND y.status = 'active')`,
+		[userId, KIND, LIVE]
+	);
+	const store = new MembershipStore(pool);
+	for (const row of res.rows) {
+		try {
+			if (row.stripe_subscription_id) {
+				await store.recordStripe(await stripe.subscriptions.cancel(row.stripe_subscription_id, { expand: ['latest_invoice'] }));
+			} else {
+				await paypalApi(`/v1/billing/subscriptions/${row.paypal_subscription_id}/cancel`, {
+					method: 'POST',
+					body: { reason: 'Moved to the yearly Series Pass' },
+				});
+				const sub = await getPayPalSubscription(row.paypal_subscription_id);
+				if (sub) await store.recordPayPal(sub);
+			}
+		} catch (err) {
+			console.error(`Membership: could not stop the monthly Pass of user ${userId}:`, err.message);
+		}
+	}
+	// A monthly Pass the admin gave ends too
+	await store.revokeGrant(userId);
+};
+
+/** Record a Pass; a yearly one stops the member's monthly Pass */
+const afterRecord = async (pool, row) => {
+	if (row?.plan === 'yearly' && row.status === 'active') await endMonthlyForYearly(pool, row.user_id);
+	return row;
 };
 
 /* ─── Webhook hand-offs ─── */
@@ -106,12 +149,12 @@ const handleStripeMembershipEvent = async (event, pool) => {
 	const obj = event?.data?.object || {};
 	const store = new MembershipStore(pool);
 	if (event.type === 'checkout.session.completed' && obj.metadata?.kind === KIND) {
-		if (obj.subscription) await store.recordStripe(await retrieveSub(obj.subscription));
+		if (obj.subscription) await afterRecord(pool, await store.recordStripe(await retrieveSub(obj.subscription)));
 		return true;
 	}
 	if (event.type.startsWith('customer.subscription.') && obj.metadata?.kind === KIND) {
 		// Re-read it: events can arrive out of order
-		await store.recordStripe(await retrieveSub(obj.id));
+		await afterRecord(pool, await store.recordStripe(await retrieveSub(obj.id)));
 		return true;
 	}
 	// Invoices: a payment that cleared (or failed) after the checkout
@@ -119,7 +162,7 @@ const handleStripeMembershipEvent = async (event, pool) => {
 		const details = obj.parent?.subscription_details || obj.subscription_details || {};
 		const subId = details.subscription || obj.subscription;
 		if (details.metadata?.kind === KIND && subId) {
-			await store.recordStripe(await retrieveSub(typeof subId === 'string' ? subId : subId.id));
+			await afterRecord(pool, await store.recordStripe(await retrieveSub(typeof subId === 'string' ? subId : subId.id)));
 			return true;
 		}
 	}
@@ -129,7 +172,7 @@ const handleStripeMembershipEvent = async (event, pool) => {
 /** A PayPal subscription fetched from PayPal: records it if it is a membership; returns true if so */
 const handlePayPalMembershipSubscription = async (sub, pool) => {
 	if (!paypalMembershipUser(sub)) return false;
-	await new MembershipStore(pool).recordPayPal(sub);
+	await afterRecord(pool, await new MembershipStore(pool).recordPayPal(sub));
 	return true;
 };
 
@@ -211,25 +254,40 @@ const membership_route = (app) => {
 		try {
 			const settings = await store.settings();
 			const row = req.user?.id ? await store.current(req.user.id) : null;
+			const m = summary(row);
 			return res.json({
 				available: settings.available,
 				price_cents: settings.price_cents,
-				membership: summary(row),
+				yearly_available: settings.yearly_available,
+				yearly_price_cents: settings.yearly_price_cents,
+				membership: m,
+				// Monthly: the course they chose (a module a month) and switches left
+				courses: m?.has_access && m.plan === 'monthly' ? await store.courseChoices(req.user.id) : null,
 			});
 		} catch (err) {
 			return fail(res, err, 'load the membership');
 		}
 	});
 
-	/** POST /membership/checkout { provider: 'stripe' | 'paypal' } -> { url } */
+	/**
+	 * POST /membership/checkout { provider: 'stripe' | 'paypal', plan: 'monthly' | 'yearly' } -> { url }
+	 * A monthly member may move to yearly: the monthly Pass stops once the year is paid.
+	 */
 	app.post('/membership/checkout', authenticationToken, async (req, res) => {
 		try {
 			const provider = req.body?.provider === 'paypal' ? 'paypal' : 'stripe';
+			const yearly = req.body?.plan === 'yearly';
 			const settings = await store.settings();
-			if (!settings.available) throw new MembershipError('The Series Pass is not open yet.', 409);
+			if (!(yearly ? settings.yearly_available : settings.available)) {
+				throw new MembershipError(`The ${yearly ? 'yearly' : 'monthly'} Series Pass is not open yet.`, 409);
+			}
+			const priceCents = yearly ? settings.yearly_price_cents : settings.price_cents;
 			const current = await store.current(req.user.id);
-			if (current && LIVE.includes(current.status)) {
-				throw new MembershipError('You already have a Series Pass.', 409);
+			if (current?.has_access && (current.plan === 'yearly' || !yearly)) {
+				throw new MembershipError(
+					current.plan === 'yearly' ? 'You already have the yearly Series Pass.' : 'You already have a Series Pass.',
+					409
+				);
 			}
 			const user = (await pool.query('SELECT id, name, email FROM users WHERE id = $1', [req.user.id])).rows[0];
 			if (!user) throw new MembershipError('Account not found', 404);
@@ -241,7 +299,7 @@ const membership_route = (app) => {
 					const created = await stripe.customers.create({ email: user.email, name: user.name, metadata: { userId: String(user.id) } });
 					customer = await customers.create({ userId: user.id, customerId: created.id });
 				}
-				const meta = { kind: KIND, user_id: String(user.id) };
+				const meta = { kind: KIND, user_id: String(user.id), plan: yearly ? 'yearly' : 'monthly' };
 				const session = await stripe.checkout.sessions.create({
 					mode: 'subscription',
 					customer: customer.customer_id,
@@ -253,9 +311,14 @@ const membership_route = (app) => {
 							quantity: 1,
 							price_data: {
 								currency: 'usd',
-								unit_amount: settings.price_cents,
-								recurring: { interval: 'month' },
-								product_data: { name: PRODUCT_NAME, description: 'Monthly access to every Series. Cancel anytime.' },
+								unit_amount: priceCents,
+								recurring: { interval: yearly ? 'year' : 'month' },
+								product_data: {
+									name: `${PRODUCT_NAME}${yearly ? ' (yearly)' : ''}`,
+									description: yearly
+										? 'A year of the Series Pass, every course and ebook. Cancel anytime; access lasts to the end of the year.'
+										: 'Monthly Series Pass. Cancel anytime.',
+								},
 							},
 						},
 					],
@@ -268,13 +331,13 @@ const membership_route = (app) => {
 				return res.json({ url: session.url });
 			}
 
-			const planId = await paypalPlanFor(store, settings.price_cents);
+			const planId = await paypalPlanFor(store, priceCents, yearly);
 			const [given, ...rest] = String(user.name || '').trim().split(/\s+/);
 			const sub = await paypalApi('/v1/billing/subscriptions', {
 				method: 'POST',
 				body: {
 					plan_id: planId,
-					custom_id: JSON.stringify({ t: 'sm', u: String(user.id) }),
+					custom_id: JSON.stringify({ t: 'sm', u: String(user.id), ...(yearly ? { p: 'y' } : {}) }),
 					subscriber: { name: { given_name: given || 'Student', surname: rest.join(' ') || undefined }, email_address: user.email },
 					application_context: {
 						brand_name: 'Jing Wu Foundation',
@@ -307,14 +370,14 @@ const membership_route = (app) => {
 					throw new MembershipError('That checkout is not your Series Pass.', 404);
 				}
 				if (session.subscription) {
-					await store.recordStripe(await retrieveSub(session.subscription));
+					await afterRecord(pool, await store.recordStripe(await retrieveSub(session.subscription)));
 				}
 			} else if (subscription_id) {
 				const sub = await getPayPalSubscription(String(subscription_id));
 				if (!sub || paypalMembershipUser(sub) !== Number(req.user.id)) {
 					throw new MembershipError('That subscription is not your Series Pass.', 404);
 				}
-				await store.recordPayPal(sub);
+				await afterRecord(pool, await store.recordPayPal(sub));
 			} else {
 				throw new MembershipError('session_id or subscription_id is required');
 			}
@@ -363,6 +426,17 @@ const membership_route = (app) => {
 		}
 	});
 
+	/** POST /membership/courses { course_id }: a monthly member chooses (or switches) their course */
+	app.post('/membership/courses', authenticationToken, async (req, res) => {
+		try {
+			const courseId = Number(req.body?.course_id);
+			if (!Number.isInteger(courseId)) throw new MembershipError('Choose a course');
+			return res.json(await store.chooseCourse(req.user.id, courseId));
+		} catch (err) {
+			return fail(res, err, 'choose the course');
+		}
+	});
+
 	/* Admin */
 
 	/** POST /admin/membership/grant { user_id, until: 'YYYY-MM-DD' }: give a Monthly Pass (no payment) until that day */
@@ -401,11 +475,11 @@ const membership_route = (app) => {
 		}
 	});
 
-	/** PUT /admin/membership { enabled?, price_cents? } — a new price applies to new members only */
+	/** PUT /admin/membership { enabled?, price_cents?, yearly_price_cents? } — a new price applies to new members only */
 	app.put('/admin/membership', authenticationToken, requireAdmin, async (req, res) => {
 		try {
-			const { enabled, price_cents } = req.body || {};
-			return res.json(await store.saveSettings({ enabled, price_cents }));
+			const { enabled, price_cents, yearly_price_cents } = req.body || {};
+			return res.json(await store.saveSettings({ enabled, price_cents, yearly_price_cents }));
 		} catch (err) {
 			return fail(res, err, 'save the membership settings');
 		}

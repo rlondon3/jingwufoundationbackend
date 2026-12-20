@@ -73,12 +73,23 @@ const courses_route = (app) => {
 	};
 
 	/** Lesson videos and text only for admins and students with an active enrollment */
+	const hideContent = (l) => (l ? { ...l, content_url: null, content_text: null } : l);
+
+	/** Monthly Pass: lessons in modules not released yet stay outlines, marked locked */
+	const lockUnreleased = (open, lessons) =>
+		open ? (lessons || []).map((l) => (l && !open.has(l.module_id) ? { ...hideContent(l), locked: true } : l)) : lessons;
+
 	const lessonsForViewer = async (req, courseId, lessons) => {
 		const allowed =
 			req.user?.is_admin ||
 			(req.user?.id && courseId && (await new UserStore(req.app.locals.pool).isUserEnrolled(req.user.id, courseId)));
-		if (allowed) return req.user?.is_admin ? lessons : withPlayLinks(req.app.locals.pool, lessons);
-		return (lessons || []).map((l) => (l ? { ...l, content_url: null, content_text: null } : l));
+		if (!allowed) return (lessons || []).map(hideContent);
+		if (req.user?.is_admin) return lessons;
+		const open = await new MembershipStore(req.app.locals.pool).openModuleIds(req.user.id, courseId);
+		const visible = lockUnreleased(open, lessons);
+		const linked = await withPlayLinks(req.app.locals.pool, visible.filter((l) => l && !l.locked));
+		const byId = new Map(linked.map((l) => [l.id, l]));
+		return visible.map((l) => (l && byId.has(l.id) ? byId.get(l.id) : l));
 	};
 
 	const index = async (req, res) => {
@@ -125,10 +136,20 @@ const courses_route = (app) => {
 					),
 				}));
 			} else if (!req.user?.is_admin) {
+				// Monthly Pass: modules not released yet stay outlines
+				const open = await new MembershipStore(req.app.locals.pool).openModuleIds(req.user.id, courseId);
+				if (open) {
+					course.modules = course.modules.map((module) =>
+						open.has(module.id)
+							? module
+							: { ...module, locked: true, lessons: (module.lessons || []).map((l) => (l ? { ...hideContent(l), locked: true } : l)) }
+					);
+					course.membership_modules = open.size;
+				}
 				// Students play lesson videos through expiring links to private copies
 				const linked = await withPlayLinks(
 					req.app.locals.pool,
-					course.modules.flatMap((m) => (m.lessons || []).filter(Boolean))
+					course.modules.flatMap((m) => (m.lessons || []).filter((l) => l && !l.locked))
 				);
 				const byId = new Map(linked.map((l) => [l.id, l]));
 				course.modules = course.modules.map((module) => ({
