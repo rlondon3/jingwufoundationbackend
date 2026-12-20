@@ -129,4 +129,28 @@ const stillUrl = (privateId, width = 640, seconds = 2) => {
 	return `https://res.cloudinary.com/${cloud}/video/authenticated/s--${sig}--/${path}`;
 };
 
-module.exports = { makePrivate, destroyPrivate, playUrl, stillUrl, parsePublicVideo };
+/**
+ * Signed fields for a browser to upload a video straight into private
+ * storage (type "authenticated": no public address), into `folder`.
+ */
+const signedUpload = (folder) => {
+	const { cloud, key, secret } = env();
+	const timestamp = Math.floor(Date.now() / 1000);
+	const params = { folder, timestamp, type: 'authenticated' };
+	return { cloud, api_key: key, ...params, signature: apiSignature(params, secret) };
+};
+
+/** A private video's details from Cloudinary (duration, format, bytes), or null */
+const privateVideoInfo = async (privateId) => {
+	const { cloud, key, secret } = env();
+	const res = await fetch(
+		`https://api.cloudinary.com/v1_1/${cloud}/resources/video/authenticated/${privateId.split('/').map(encodeURIComponent).join('/')}?media_metadata=true`,
+		{ headers: { Authorization: `Basic ${Buffer.from(`${key}:${secret}`).toString('base64')}` }, signal: AbortSignal.timeout(30000) }
+	);
+	if (res.status === 404) return null;
+	const body = await res.json().catch(() => ({}));
+	if (!res.ok) throw new Error(body.error?.message || `Cloudinary lookup failed (${res.status})`);
+	return { duration: Number(body.duration) || 0, format: body.format, bytes: body.bytes };
+};
+
+module.exports = { makePrivate, destroyPrivate, playUrl, stillUrl, parsePublicVideo, signedUpload, privateVideoInfo };
