@@ -41,6 +41,8 @@ const playlistSchema = Joi.object({
 	description: Joi.string().allow('', null).max(5000),
 	free_count: Joi.number().integer().min(0).max(1000),
 	status: Joi.string().valid(...STATUSES),
+	// After the free videos: invite a friend to unlock (true), or a preview of the Series Pass (false)
+	invites_enabled: Joi.boolean(),
 });
 
 const videoSchema = Joi.object({
@@ -212,9 +214,10 @@ class PlaylistStore {
 			   free_count = COALESCE($5, free_count),
 			   status = COALESCE($6, status),
 			   published_at = CASE WHEN $6 = 'published' THEN COALESCE(published_at, NOW()) ELSE published_at END,
+			   invites_enabled = COALESCE($7, invites_enabled),
 			   updated_at = NOW()
 			 WHERE id = $1 RETURNING *`,
-			[id, p.title, p.description !== undefined, p.description || null, p.free_count, p.status]
+			[id, p.title, p.description !== undefined, p.description || null, p.free_count, p.status, p.invites_enabled ?? null]
 		);
 		if (!res.rows[0]) throw new PlaylistError('Playlist not found', 404);
 		return res.rows[0];
@@ -624,10 +627,13 @@ class PlaylistStore {
 		await this.syncSeries();
 		const playlists = (
 			await this.pool.query(
-				`SELECT p.id, p.title, p.description, p.free_count, p.updated_at,
-				        (u.user_id IS NOT NULL) AS unlocked
+				`SELECT p.id, p.title, p.description, p.free_count, p.updated_at, p.invites_enabled,
+				        (u.user_id IS NOT NULL) AS unlocked,
+				        CASE WHEN c.is_published THEN c.id END AS series_id,
+				        CASE WHEN c.is_published THEN c.title END AS series_title
 				 FROM playlists p
 				 LEFT JOIN playlist_unlocks u ON u.playlist_id = p.id AND u.user_id = $1
+				 LEFT JOIN courses c ON c.id = p.course_id
 				 WHERE p.status = 'published'
 				 ORDER BY p.created_at DESC`,
 				[userId]
@@ -686,6 +692,9 @@ class PlaylistStore {
 				free_count: p.free_count,
 				unlocked,
 				locked_count: list.filter((v) => v.locked).length,
+				// After the free videos: invite a friend (true), or a preview of the Series Pass (false)
+				invites: !!p.invites_enabled,
+				series: p.series_id ? { id: p.series_id, title: p.series_title } : null,
 				videos: list,
 				articles: articles
 					.filter((a) => a.playlist_id === p.id)
@@ -697,8 +706,12 @@ class PlaylistStore {
 
 	/** This student's invite code for a playlist, made the first time they ask */
 	async inviteFor(playlistId, userId) {
-		const p = await this.pool.query(`SELECT id FROM playlists WHERE id = $1 AND status = 'published'`, [playlistId]);
+		const p = await this.pool.query(
+			`SELECT id, invites_enabled FROM playlists WHERE id = $1 AND status = 'published'`,
+			[playlistId]
+		);
 		if (!p.rows[0]) throw new PlaylistError('Playlist not found', 404);
+		if (!p.rows[0].invites_enabled) throw new PlaylistError('This playlist opens with the Series Pass, not by invitation.');
 		const existing = await this.pool.query(
 			'SELECT code FROM playlist_invites WHERE playlist_id = $1 AND inviter_id = $2',
 			[playlistId, userId]
