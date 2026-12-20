@@ -41,13 +41,14 @@ const getClient = () => {
 /**
  * Send one email. `headers` lets callers add List-Unsubscribe etc.
  * `attachments` is a list of { filename, content (Buffer), contentType }.
+ * `replyTo`: where replies go (default: the newsletter reply address).
  */
-const sendMail = async ({ to, subject, html, text, headers, attachments }) => {
+const sendMail = async ({ to, subject, html, text, headers, attachments, replyTo }) => {
 	return getClient().send(
 		new SendEmailCommand({
 			FromEmailAddress: process.env.MAIL_FROM,
 			Destination: { ToAddresses: [to] },
-			ReplyToAddresses: [process.env.NEWSLETTER_REPLY_TO || 'admin@jingwupai.org'],
+			ReplyToAddresses: [replyTo || process.env.NEWSLETTER_REPLY_TO || 'admin@jingwupai.org'],
 			Content: {
 				Simple: {
 					Subject: { Data: subject, Charset: 'UTF-8' },
