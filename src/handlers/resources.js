@@ -1,6 +1,7 @@
 // handlers/resources.js
 require('dotenv').config();
 const { ResourceStore, validateResource } = require('../models/resource');
+const { MembershipStore } = require('../models/membership');
 const {
 	authenticationToken,
 	requireAdmin,
@@ -26,8 +27,15 @@ const resources_route = (app) => {
 	 * hide it too, but only in the browser: the API used to send whole books
 	 * to anyone.
 	 */
-	const lockPaidContent = (req, resources) =>
-		(resources || []).map((r) => {
+	const lockPaidContent = async (req, resources) => {
+		// Series Pass: paid ebooks are read online (whole on yearly, the first
+		// chapters on monthly) through GET /ebooks/:id/read, never in a list
+		const list = resources || [];
+		const plan =
+			req.user?.id && !req.user.is_admin && list.some((r) => r.is_add_on && r.type === 'manual')
+				? await new MembershipStore(pool).planWithAccess(req.user.id)
+				: null;
+		return list.map((r) => {
 			if (!r.is_add_on || req.user?.is_admin) return r;
 			const hasAccess = Boolean(r.user_has_access ?? r.user_has_purchased);
 			if (hasAccess) return r;
@@ -38,8 +46,10 @@ const resources_route = (app) => {
 				audio_url: null,
 				file_path: null,
 				user_has_access: false,
+				pass_access: r.type === 'manual' && plan ? (plan === 'yearly' ? 'full' : 'preview') : null,
 			};
 		});
+	};
 
 	/**
 	 * Get all published resources with purchase status for authenticated users
@@ -49,7 +59,7 @@ const resources_route = (app) => {
 		try {
 			const userId = req.user?.id || null;
 			const resources = await store.index(userId);
-			return res.status(200).json(lockPaidContent(req, resources));
+			return res.status(200).json(await lockPaidContent(req, resources));
 		} catch (error) {
 			console.error('Get resources error:', error);
 			return res.status(500).json({ error: 'Failed to retrieve resources' });
@@ -127,7 +137,7 @@ const resources_route = (app) => {
 
 			const userId = req.user?.id || null;
 			const resources = await store.getByType(type, userId);
-			return res.status(200).json(lockPaidContent(req, resources));
+			return res.status(200).json(await lockPaidContent(req, resources));
 		} catch (error) {
 			console.error('Get resources by type error:', error);
 			return res
@@ -144,7 +154,7 @@ const resources_route = (app) => {
 		try {
 			const author = req.params.author;
 			const resources = await store.getByAuthor(author);
-			return res.status(200).json(lockPaidContent(req, resources));
+			return res.status(200).json(await lockPaidContent(req, resources));
 		} catch (error) {
 			console.error('Get resources by author error:', error);
 			return res
@@ -173,7 +183,7 @@ const resources_route = (app) => {
 
 			const userId = req.user?.id || null;
 			const resources = await store.search(searchTerm, userId);
-			return res.status(200).json(lockPaidContent(req, resources));
+			return res.status(200).json(await lockPaidContent(req, resources));
 		} catch (error) {
 			console.error('Search resources error:', error);
 			return res.status(500).json({ error: 'Failed to search resources' });
@@ -188,7 +198,7 @@ const resources_route = (app) => {
 		try {
 			const courseId = parseInt(req.params.courseId);
 			const resources = await store.getByCourse(courseId);
-			return res.status(200).json(lockPaidContent(req, resources));
+			return res.status(200).json(await lockPaidContent(req, resources));
 		} catch (error) {
 			console.error('Get resources by course error:', error);
 			return res
@@ -223,7 +233,7 @@ const resources_route = (app) => {
 		try {
 			const userId = req.user?.id || null;
 			const addOns = await store.getAddOns(userId);
-			return res.status(200).json(lockPaidContent(req, addOns));
+			return res.status(200).json(await lockPaidContent(req, addOns));
 		} catch (error) {
 			console.error('Get add-ons error:', error);
 			return res.status(500).json({ error: 'Failed to retrieve add-ons' });

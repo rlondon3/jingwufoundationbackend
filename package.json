@@ -39,6 +39,7 @@
 		"messages": "link:@langchain/core/messages",
 		"morgan": "^1.10.0",
 		"node-cron": "^4.2.1",
+		"node-html-parser": "^7.1.0",
 		"pdf-parse": "^1.1.1",
 		"pg": "^8.16.0",
 		"puppeteer": "^24.16.0",

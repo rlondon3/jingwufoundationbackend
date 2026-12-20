@@ -126,9 +126,9 @@ class ResourceStore {
           INSERT INTO resources (title, type, content, video_url, audio_url, 
                                thumbnail, description, author, duration, 
                                is_published, is_add_on, price, stripe_price_id, view_count,
-                               thumbnail_focus)
+                               thumbnail_focus, free_chapters)
           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-                  COALESCE($15, '50% 50%')) RETURNING *
+                  COALESCE($15, '50% 50%'), COALESCE($16, 2)) RETURNING *
         `;
 
 				const resourceRes = await client.query(resourceSql, [
@@ -147,6 +147,7 @@ class ResourceStore {
 					resource.stripe_price_id || null,
 					0,
 					resource.thumbnail_focus || null,
+					resource.free_chapters ?? null,
 				]);
 
 				const resourceId = resourceRes.rows[0].id;
@@ -191,7 +192,8 @@ class ResourceStore {
             title = $1, type = $2, content = $3, video_url = $4, audio_url = $5,
             thumbnail = $6, description = $7, author = $8, duration = $9,
             is_published = $10, is_add_on = $11, price = $12, stripe_price_id = $13,
-            thumbnail_focus = COALESCE($14, thumbnail_focus), updated_at = CURRENT_TIMESTAMP
+            thumbnail_focus = COALESCE($14, thumbnail_focus),
+            free_chapters = COALESCE($16, free_chapters), updated_at = CURRENT_TIMESTAMP
           WHERE id = $15 RETURNING *
         `;
 
@@ -211,6 +213,7 @@ class ResourceStore {
 					resource.stripe_price_id,
 					resource.thumbnail_focus || null,
 					id,
+					resource.free_chapters ?? null,
 				]);
 
 				if (res.rows.length === 0) {
@@ -599,6 +602,8 @@ function validateResource(resource) {
 		thumbnail: Joi.string().uri().allow('', null),
 		// "X% Y%": the part of the thumbnail kept in view when it is cropped
 		thumbnail_focus: Joi.string().pattern(/^\d{1,3}% \d{1,3}%$/),
+		// Ebooks: chapters the Monthly Series Pass may read
+		free_chapters: Joi.number().integer().min(0).max(100),
 		description: Joi.string().max(1000).allow('', null),
 		author: Joi.string().min(1).max(100).required(),
 		duration: Joi.string().max(20).allow('', null),
