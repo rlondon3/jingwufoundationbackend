@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const Joi = require('joi');
 const { parseYouTubeId, parseCloudinaryVideoUrl } = require('./media');
 const { makePrivate, destroyPrivate, playUrl, stillUrl } = require('../utilis/cloudinaryPrivate');
+const { withTransaction } = require('../utilis/db');
 
 /**
  * Playlists: video series on the student dashboard.
@@ -451,9 +452,7 @@ class PlaylistStore {
 	 * links carry over; uploaded videos keep the private copy they have.
 	 */
 	async toSeries(playlistId, courseId) {
-		const client = await this.pool.connect();
-		try {
-			await client.query('BEGIN');
+		const made = await withTransaction(this.pool, async (client) => {
 			const p = (await client.query('SELECT * FROM playlists WHERE id = $1 FOR UPDATE', [playlistId])).rows[0];
 			if (!p) throw new PlaylistError('Playlist not found', 404);
 			if (p.course_id) throw new PlaylistError('That playlist already belongs to a Series');
@@ -497,15 +496,10 @@ class PlaylistStore {
 				await client.query('UPDATE playlist_videos SET lesson_id = $2 WHERE id = $1', [v.id, lesson.id]);
 			}
 			await client.query('UPDATE playlists SET course_id = $2, updated_at = NOW() WHERE id = $1', [playlistId, courseId]);
-			await client.query('COMMIT');
-			await this.syncOne(playlistId, courseId);
 			return { module_id: mod.id, lessons: videos.length };
-		} catch (err) {
-			await client.query('ROLLBACK');
-			throw err;
-		} finally {
-			client.release();
-		}
+		});
+		await this.syncOne(playlistId, courseId);
+		return made;
 	}
 
 	/**
