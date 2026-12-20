@@ -634,6 +634,8 @@ function validateResource(resource) {
 	}, 'Add-on price validation');
 
 	return resourceSchema.validate(resource, {
+		// Fields the editor gets but never saves here (the feedback heading, a reader's access) are ignored
+		stripUnknown: true,
 		messages: {
 			'custom.addon-price-required':
 				'Price is required when resource is marked as add-on',
