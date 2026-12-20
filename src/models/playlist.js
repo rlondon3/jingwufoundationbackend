@@ -64,6 +64,21 @@ const stillChoices = (v) => {
 };
 
 /** A video as the admin page gets it */
+/** A lesson's description (rich text) as the plain text a playlist video shows */
+const plainText = (html) =>
+	(html || '')
+		.replace(/<\/(p|div|li|h[1-6])>|<br\s*\/?>/gi, '\n')
+		.replace(/<[^>]+>/g, '')
+		.replace(/&nbsp;/g, ' ')
+		.replace(/&amp;/g, '&')
+		.replace(/&lt;/g, '<')
+		.replace(/&gt;/g, '>')
+		.replace(/&quot;/g, '"')
+		.replace(/&#39;/g, "'")
+		.replace(/[ \t]+/g, ' ')
+		.replace(/\n\s*\n+/g, '\n\n')
+		.trim() || null;
+
 const adminVideo = (v) => ({ ...v, thumbnail_url: thumbnailFor(v), still_choices: stillChoices(v) });
 
 const check = (schema, data, requireKeys = []) => {
@@ -123,11 +138,13 @@ class PlaylistStore {
 
 	/** Every playlist with all its videos, for the admin page */
 	async listAll() {
+		await this.syncSeries();
 		const playlists = (
 			await this.pool.query(
-				`SELECT p.*,
+				`SELECT p.*, c.title AS series_title,
 				        (SELECT COUNT(*)::int FROM playlist_unlocks u WHERE u.playlist_id = p.id) AS unlock_count
-				 FROM playlists p ORDER BY p.created_at DESC`
+				 FROM playlists p LEFT JOIN courses c ON c.id = p.course_id
+				 ORDER BY p.created_at DESC`
 			)
 		).rows;
 		const videos = (
@@ -204,7 +221,10 @@ class PlaylistStore {
 	}
 
 	async deletePlaylist(id) {
-		const copies = (await this.pool.query('SELECT private_id FROM playlist_videos WHERE playlist_id = $1', [id])).rows;
+		// A Series playlist's videos play the Series lessons' own copies: those stay
+		const copies = (
+			await this.pool.query('SELECT private_id FROM playlist_videos WHERE playlist_id = $1 AND lesson_id IS NULL', [id])
+		).rows;
 		const res = await this.pool.query('DELETE FROM playlists WHERE id = $1', [id]);
 		if (!res.rowCount) throw new PlaylistError('Playlist not found', 404);
 		await destroyCopies(copies.map((r) => r.private_id));
@@ -215,6 +235,7 @@ class PlaylistStore {
 		const v = check(videoSchema, data, ['title']);
 		const exists = await this.pool.query('SELECT 1 FROM playlists WHERE id = $1', [playlistId]);
 		if (!exists.rowCount) throw new PlaylistError('Playlist not found', 404);
+		await this.notASeriesPlaylist(playlistId);
 		const src = await videoSource(data);
 		const res = await this.pool.query(
 			`INSERT INTO playlist_videos (playlist_id, title, description, source, youtube_id, video_url, private_id, private_format, duration, link_url, link_label, position)
@@ -240,12 +261,14 @@ class PlaylistStore {
 		const v = check(videoSchema, data);
 		const cur = (await this.pool.query('SELECT * FROM playlist_videos WHERE id = $1', [id])).rows[0];
 		if (!cur) throw new PlaylistError('Video not found', 404);
+		await this.notFromSeries(id);
 
 		const moveTo = data.playlist_id == null ? null : Number(data.playlist_id);
 		if (moveTo != null) {
 			if (!Number.isInteger(moveTo)) throw new PlaylistError('playlist_id must be a playlist id');
 			const exists = await this.pool.query('SELECT 1 FROM playlists WHERE id = $1', [moveTo]);
 			if (!exists.rowCount) throw new PlaylistError('Playlist not found', 404);
+			await this.notASeriesPlaylist(moveTo);
 			// Leaving its playlist: articles placed after it stay put there
 			if (moveTo !== cur.playlist_id) await this.keepArticlesInPlace(id);
 		}
@@ -318,6 +341,170 @@ class PlaylistStore {
 		return adminVideo(res.rows[0]);
 	}
 
+	/* ─── Series playlists: the Series is the source ─── */
+
+	/** Refuse changing a video that comes from a Series lesson */
+	async notFromSeries(videoId) {
+		const r = await this.pool.query('SELECT lesson_id FROM playlist_videos WHERE id = $1', [videoId]);
+		if (r.rows[0]?.lesson_id) {
+			throw new PlaylistError("This video comes from the playlist's Series: change it in the Series (Courses).");
+		}
+	}
+
+	/** Refuse adding or reordering videos by hand in a Series playlist */
+	async notASeriesPlaylist(playlistId) {
+		const r = await this.pool.query('SELECT course_id FROM playlists WHERE id = $1', [playlistId]);
+		if (r.rows[0]?.course_id) {
+			throw new PlaylistError("This playlist's videos come from its Series: add and arrange them in the Series (Courses).");
+		}
+	}
+
+	/** Bring every Series playlist (or one) in step with its Series' video lessons */
+	async syncSeries(playlistId = null) {
+		const linked = (
+			await this.pool.query(
+				`SELECT id, course_id FROM playlists WHERE course_id IS NOT NULL ${playlistId ? 'AND id = $1' : ''}`,
+				playlistId ? [playlistId] : []
+			)
+		).rows;
+		for (const p of linked) {
+			await this.syncOne(p.id, p.course_id).catch((err) =>
+				console.error(`Series playlist ${p.id} sync failed:`, err.message)
+			);
+		}
+	}
+
+	/**
+	 * The playlist becomes the Series' video lessons, in the Series' order. A
+	 * lesson's uploaded video appears once its private copy is ready; the
+	 * playlist plays that same copy (and never deletes it).
+	 */
+	async syncOne(playlistId, courseId) {
+		const lessons = (
+			await this.pool.query(
+				`SELECT l.id, l.title, l.content_url, l.content_text, l.private_id, l.private_format, l.private_source, l.created_at
+				 FROM lessons l JOIN modules m ON m.id = l.module_id
+				 WHERE m.course_id = $1 AND l.lesson_type = 'video' AND COALESCE(l.content_url, '') <> ''
+				 ORDER BY m.order_sequence, m.id, l.order_sequence, l.id`,
+				[courseId]
+			)
+		).rows;
+		const rows = [];
+		for (const l of lessons) {
+			const yt = parseYouTubeId(l.content_url);
+			if (yt) rows.push({ l, source: 'youtube', youtube_id: yt, video_url: null, private_id: null, private_format: null });
+			else if (l.private_id && l.private_source === l.content_url)
+				rows.push({ l, source: 'cloudinary', youtube_id: null, video_url: l.content_url, private_id: l.private_id, private_format: l.private_format });
+		}
+		const keep = rows.map((r) => r.l.id);
+		const gone = (
+			await this.pool.query(
+				'SELECT id FROM playlist_videos WHERE playlist_id = $1 AND lesson_id IS NOT NULL AND NOT (lesson_id = ANY($2))',
+				[playlistId, keep]
+			)
+		).rows;
+		for (const g of gone) {
+			await this.keepArticlesInPlace(g.id);
+			await this.pool.query('DELETE FROM playlist_videos WHERE id = $1', [g.id]);
+		}
+		for (const [i, r] of rows.entries()) {
+			await this.pool.query(
+				`INSERT INTO playlist_videos (playlist_id, lesson_id, title, description, source, youtube_id, video_url,
+				                              private_id, private_format, position, created_at)
+				 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+				 ON CONFLICT (lesson_id) DO UPDATE SET
+				   playlist_id = EXCLUDED.playlist_id, title = EXCLUDED.title, description = EXCLUDED.description,
+				   source = EXCLUDED.source, youtube_id = EXCLUDED.youtube_id, video_url = EXCLUDED.video_url,
+				   private_id = EXCLUDED.private_id, private_format = EXCLUDED.private_format,
+				   position = EXCLUDED.position, updated_at = NOW()
+				 WHERE (playlist_videos.playlist_id, playlist_videos.title, playlist_videos.description, playlist_videos.source,
+				        playlist_videos.youtube_id, playlist_videos.video_url, playlist_videos.private_id,
+				        playlist_videos.private_format, playlist_videos.position)
+				   IS DISTINCT FROM
+				       (EXCLUDED.playlist_id, EXCLUDED.title, EXCLUDED.description, EXCLUDED.source, EXCLUDED.youtube_id,
+				        EXCLUDED.video_url, EXCLUDED.private_id, EXCLUDED.private_format, EXCLUDED.position)`,
+				[
+					playlistId,
+					r.l.id,
+					r.l.title.slice(0, 255),
+					plainText(r.l.content_text),
+					r.source,
+					r.youtube_id,
+					r.video_url,
+					r.private_id,
+					r.private_format,
+					i,
+					r.l.created_at,
+				]
+			);
+		}
+	}
+
+	/**
+	 * "Start from a playlist": the playlist's videos become video lessons of the
+	 * Series (in a new module named after the playlist, at the end), and from
+	 * then on the playlist follows the Series. The playlist's videos are kept,
+	 * each tied to its new lesson, so its featured video, article places and
+	 * links carry over; uploaded videos keep the private copy they have.
+	 */
+	async toSeries(playlistId, courseId) {
+		const client = await this.pool.connect();
+		try {
+			await client.query('BEGIN');
+			const p = (await client.query('SELECT * FROM playlists WHERE id = $1 FOR UPDATE', [playlistId])).rows[0];
+			if (!p) throw new PlaylistError('Playlist not found', 404);
+			if (p.course_id) throw new PlaylistError('That playlist already belongs to a Series');
+			const c = (await client.query('SELECT id, is_series FROM courses WHERE id = $1', [courseId])).rows[0];
+			if (!c) throw new PlaylistError('Series not found', 404);
+			if (!c.is_series) throw new PlaylistError('Only a Series can start from a playlist');
+			const taken = await client.query('SELECT 1 FROM playlists WHERE course_id = $1', [courseId]);
+			if (taken.rowCount) throw new PlaylistError('That Series already has a playlist');
+
+			const mod = (
+				await client.query(
+					`INSERT INTO modules (course_id, title, description, order_sequence)
+					 SELECT $1, $2, $3, COALESCE(MAX(order_sequence), 0) + 1 FROM modules WHERE course_id = $1
+					 RETURNING id`,
+					[courseId, p.title.slice(0, 255), p.description || null]
+				)
+			).rows[0];
+			const videos = (
+				await client.query('SELECT * FROM playlist_videos WHERE playlist_id = $1 ORDER BY position, id', [playlistId])
+			).rows;
+			for (const [i, v] of videos.entries()) {
+				const url = v.source === 'youtube' ? `https://www.youtube.com/watch?v=${v.youtube_id}` : v.video_url;
+				const lesson = (
+					await client.query(
+						`INSERT INTO lessons (module_id, title, lesson_type, content_url, content_text, duration_minutes,
+						                      order_sequence, is_required, private_id, private_format, private_source)
+						 VALUES ($1, $2, 'video', $3, $4, $5, $6, TRUE, $7, $8, $9) RETURNING id`,
+						[
+							mod.id,
+							v.title,
+							url,
+							v.description || '',
+							v.duration ? Math.max(1, Math.round(Number(v.duration) / 60)) : 0,
+							i + 1,
+							v.source === 'cloudinary' ? v.private_id : null,
+							v.source === 'cloudinary' ? v.private_format : null,
+							v.source === 'cloudinary' ? url : null,
+						]
+					)
+				).rows[0];
+				await client.query('UPDATE playlist_videos SET lesson_id = $2 WHERE id = $1', [v.id, lesson.id]);
+			}
+			await client.query('UPDATE playlists SET course_id = $2, updated_at = NOW() WHERE id = $1', [playlistId, courseId]);
+			await client.query('COMMIT');
+			await this.syncOne(playlistId, courseId);
+			return { module_id: mod.id, lessons: videos.length };
+		} catch (err) {
+			await client.query('ROLLBACK');
+			throw err;
+		} finally {
+			client.release();
+		}
+	}
+
 	/**
 	 * Articles placed after this video stay where they are in its playlist
 	 * (after the video before it, or at the start) when it is deleted or moved
@@ -335,6 +522,7 @@ class PlaylistStore {
 	}
 
 	async deleteVideo(id) {
+		await this.notFromSeries(id);
 		await this.keepArticlesInPlace(id);
 		const res = await this.pool.query('DELETE FROM playlist_videos WHERE id = $1 RETURNING private_id', [id]);
 		if (!res.rowCount) throw new PlaylistError('Video not found', 404);
@@ -347,6 +535,7 @@ class PlaylistStore {
 	 * since they joined. Newest first.
 	 */
 	async newVideos(userId, limit = 5) {
+		await this.syncSeries();
 		const res = await this.pool.query(
 			`WITH seen AS (
 			   SELECT COALESCE(playlist_videos_seen_at, created_at::timestamptz, NOW()) AS at FROM users WHERE id = $1
@@ -382,6 +571,7 @@ class PlaylistStore {
 		if (!Array.isArray(ids) || !ids.every(Number.isInteger)) {
 			throw new PlaylistError('order must be a list of video ids');
 		}
+		await this.notASeriesPlaylist(playlistId);
 		const client = await this.pool.connect();
 		try {
 			await client.query('BEGIN');
@@ -431,6 +621,7 @@ class PlaylistStore {
 	 */
 	/** hasPass: a Series Pass unlocks every playlist */
 	async forStudent(userId, isAdmin = false, hasPass = false) {
+		await this.syncSeries();
 		const playlists = (
 			await this.pool.query(
 				`SELECT p.id, p.title, p.description, p.free_count, p.updated_at,

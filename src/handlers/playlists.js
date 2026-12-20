@@ -295,6 +295,22 @@ const playlists_route = (app) => {
 		}
 	});
 
+	/**
+	 * POST /admin/playlists/:id/series { course_id }: "Start from a playlist".
+	 * Its videos become lessons of the Series; the playlist follows the Series from then on.
+	 */
+	app.post('/admin/playlists/:id/series', authenticationToken, requireAdmin, async (req, res) => {
+		const id = idParam(req, res);
+		if (id == null) return;
+		const courseId = Number(req.body?.course_id);
+		if (!Number.isInteger(courseId)) return res.status(400).json({ error: 'course_id is required' });
+		try {
+			return res.status(201).json(await store.toSeries(id, courseId));
+		} catch (err) {
+			return fail(res, err, 'start the Series from the playlist');
+		}
+	});
+
 	/** PUT /admin/playlists/:id/articles/:articleId { after_video_id }: its place among the videos (null = at the start) */
 	app.put('/admin/playlists/:id/articles/:articleId', authenticationToken, requireAdmin, async (req, res) => {
 		const id = idParam(req, res);

@@ -158,6 +158,21 @@ const courses_route = (app) => {
 				}));
 			}
 
+			// Admins keep each lesson's real address (the editor saves it back) and
+			// also get a play link: a video moved over from a playlist may exist
+			// only as its private copy
+			if (req.user?.is_admin) {
+				const lessons = course.modules.flatMap((m) => (m.lessons || []).filter(Boolean));
+				const linked = await withPlayLinks(req.app.locals.pool, lessons);
+				const links = new Map(linked.map((l) => [l.id, l.content_url]));
+				course.modules = course.modules.map((module) => ({
+					...module,
+					lessons: (module.lessons || []).map((l) =>
+						l && links.get(l.id) !== l.content_url ? { ...l, play_url: links.get(l.id) } : l
+					),
+				}));
+			}
+
 			// The launch code itself is only for admins; the public page just
 			// needs to know there is one
 			if (req.user?.is_admin) {
