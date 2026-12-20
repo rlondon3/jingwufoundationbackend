@@ -73,7 +73,9 @@ const users_route = (app) => {
 							m.user_id,
 							{
 								state:
-									m.status === 'past_due'
+									m.status === 'granted'
+										? 'given'
+										: m.status === 'past_due'
 										? 'payment_failing'
 										: m.cancel_at_period_end || m.status === 'cancelled'
 											? 'ending'

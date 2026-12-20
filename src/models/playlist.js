@@ -373,7 +373,8 @@ class PlaylistStore {
 	 * it is locked, and locked ones carry no video address. Admins see
 	 * everything unlocked. Also returns the featured video's id.
 	 */
-	async forStudent(userId, isAdmin = false) {
+	/** hasPass: a Series Pass unlocks every playlist */
+	async forStudent(userId, isAdmin = false, hasPass = false) {
 		const playlists = (
 			await this.pool.query(
 				`SELECT p.id, p.title, p.description, p.free_count, p.updated_at,
@@ -397,7 +398,7 @@ class PlaylistStore {
 
 		let featured = null;
 		const result = playlists.map((p) => {
-			const unlocked = isAdmin || p.unlocked;
+			const unlocked = isAdmin || hasPass || p.unlocked;
 			const list = videos
 				.filter((v) => v.playlist_id === p.id)
 				.map((v, i) => {

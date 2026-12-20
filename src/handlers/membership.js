@@ -32,7 +32,7 @@ const summary = (row) =>
 	row && {
 		status: row.status,
 		has_access: !!row.has_access,
-		provider: row.paypal_subscription_id ? 'paypal' : 'stripe',
+		provider: row.status === 'granted' ? 'granted' : row.paypal_subscription_id ? 'paypal' : 'stripe',
 		current_period_end: row.current_period_end,
 		cancel_at_period_end: !!row.cancel_at_period_end,
 		price_cents: row.price_cents,
@@ -364,6 +364,34 @@ const membership_route = (app) => {
 	});
 
 	/* Admin */
+
+	/** POST /admin/membership/grant { user_id, until: 'YYYY-MM-DD' }: give a Monthly Pass (no payment) until that day */
+	app.post('/admin/membership/grant', authenticationToken, requireAdmin, async (req, res) => {
+		try {
+			const userId = Number(req.body?.user_id);
+			const until = String(req.body?.until || '');
+			if (!Number.isInteger(userId)) throw new MembershipError('Choose a member', 400);
+			if (!/^\d{4}-\d{2}-\d{2}$/.test(until)) throw new MembershipError('Choose the date the Pass ends', 400);
+			// To the end of that day, Pacific
+			const end = new Date(`${until}T23:59:59-08:00`);
+			if (Number.isNaN(end.getTime()) || end <= new Date()) throw new MembershipError('The end date must be in the future', 400);
+			const row = await store.grant(userId, end, req.user.id);
+			if (!row) throw new MembershipError('Member not found', 404);
+			return res.status(201).json({ membership: summary({ ...row, has_access: true }) });
+		} catch (err) {
+			return fail(res, err, 'give the Series Pass');
+		}
+	});
+
+	/** DELETE /admin/membership/grant/:userId: end a Pass the admin gave */
+	app.delete('/admin/membership/grant/:userId', authenticationToken, requireAdmin, async (req, res) => {
+		try {
+			await store.revokeGrant(Number(req.params.userId));
+			return res.status(204).end();
+		} catch (err) {
+			return fail(res, err, 'remove the Series Pass');
+		}
+	});
 
 	app.get('/admin/membership', authenticationToken, requireAdmin, async (req, res) => {
 		try {

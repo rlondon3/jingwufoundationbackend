@@ -1,4 +1,5 @@
 const { PlaylistStore, PlaylistError } = require('../models/playlist');
+const { MembershipStore } = require('../models/membership');
 const { authenticationToken, requireAdmin } = require('../middleware/auth');
 const { sendMail, isConfigured } = require('../utilis/mailer');
 const { renderConfirmEmail, renderUnlockedEmail } = require('../utilis/inviteEmails');
@@ -76,7 +77,10 @@ const playlists_route = (app) => {
 	/** GET /playlists — published playlists with each video's locked state, and the featured video */
 	app.get('/playlists', authenticationToken, async (req, res) => {
 		try {
-			const data = await store.forStudent(req.user.id, !!req.user.is_admin);
+			// A Series Pass unlocks every playlist (no invite needed)
+			const hasPass = !req.user.is_admin && (await new MembershipStore(pool).hasAccess(req.user.id));
+			const data = await store.forStudent(req.user.id, !!req.user.is_admin, hasPass);
+			data.has_pass = hasPass;
 			const pending = await store.pendingInvites(req.user.id);
 			data.playlists = data.playlists.map((p) => ({ ...p, pending_invites: pending[p.id] || 0 }));
 			return res.status(200).json(data);

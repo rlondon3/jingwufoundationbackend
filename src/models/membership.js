@@ -22,7 +22,11 @@ const LIVE = ['active', 'trialing', 'past_due'];
 /* A member who cancels keeps the month they paid for; a membership that
    ended because payments failed ("unpaid", "suspended", or cancelled by
    Stripe for non-payment, recorded with the period ending then) doesn't */
-const ACCESS_SQL = `(s.status = ANY('{active,trialing,past_due}') OR (s.status = 'cancelled' AND s.current_period_end > NOW()))`;
+const ACCESS_SQL = `(s.status = ANY('{active,trialing,past_due}') OR (s.status = ANY('{cancelled,granted}') AND s.current_period_end > NOW()))`;
+
+/* A Pass the admin gave (no payment): status 'granted', no Stripe or PayPal
+   id, access until current_period_end */
+const GRANTED = 'granted';
 
 /** Stripe's and PayPal's statuses, in our words */
 const normaliseStatus = (status) => {
@@ -251,12 +255,38 @@ class MembershipStore {
 		});
 	}
 
+	/** Admin: give a member a Monthly Pass until a date (replaces a Pass given before) */
+	async grant(userId, until, adminId) {
+		const exists = await this.pool.query('SELECT 1 FROM users WHERE id = $1', [userId]);
+		if (!exists.rowCount) return null;
+		await this.revokeGrant(userId, { sync: false });
+		const res = await this.pool.query(
+			`INSERT INTO subscriptions (user_id, subscription_type, status, current_period_start, current_period_end,
+			                            cancel_at_period_end, price_cents, metadata)
+			 VALUES ($1, $2, $3, NOW(), $4, true, 0, $5)
+			 RETURNING *`,
+			[userId, KIND, GRANTED, until, JSON.stringify({ description: 'Series Pass given by the admin', provider: 'granted', given_by: adminId })]
+		);
+		await this.syncAccess(userId);
+		return res.rows[0];
+	}
+
+	/** Admin: end a Pass they gave, now */
+	async revokeGrant(userId, { sync = true } = {}) {
+		await this.pool.query(
+			`UPDATE subscriptions SET status = 'cancelled', current_period_end = LEAST(current_period_end, NOW()), updated_at = CURRENT_TIMESTAMP
+			 WHERE user_id = $1 AND subscription_type = $2 AND status = $3`,
+			[userId, KIND, GRANTED]
+		);
+		if (sync) await this.syncAccess(userId);
+	}
+
 	/** For the admin page: everyone who has had a membership, newest first */
 	async members() {
 		const res = await this.pool.query(
 			`SELECT DISTINCT ON (s.user_id)
 			        s.user_id, u.name, u.email, s.status, s.current_period_end, s.cancel_at_period_end, s.price_cents,
-			        CASE WHEN s.paypal_subscription_id IS NOT NULL THEN 'paypal' ELSE 'stripe' END AS provider,
+			        CASE WHEN s.status = 'granted' THEN 'granted' WHEN s.paypal_subscription_id IS NOT NULL THEN 'paypal' ELSE 'stripe' END AS provider,
 			        ${ACCESS_SQL} AS has_access, s.created_at
 			 FROM subscriptions s JOIN users u ON u.id = s.user_id
 			 WHERE s.subscription_type = $1
