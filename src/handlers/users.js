@@ -83,6 +83,7 @@ const users_route = (app) => {
 								until: m.current_period_end,
 								provider: m.provider,
 								price_cents: m.price_cents,
+								plan: m.plan === 'yearly' ? 'yearly' : 'monthly',
 							},
 						])
 				);

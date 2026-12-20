@@ -147,7 +147,7 @@ class MembershipStore {
 			`SELECT s.*, ${ACCESS_SQL} AS has_access
 			 FROM subscriptions s
 			 WHERE s.user_id = $1 AND s.subscription_type = $2
-			 ORDER BY ${ACCESS_SQL} DESC, (s.plan = 'yearly') DESC NULLS LAST, s.current_period_end DESC NULLS LAST, s.id DESC
+			 ORDER BY ${ACCESS_SQL} DESC, (s.plan = 'yearly') DESC NULLS LAST, (s.status = 'granted') ASC, s.current_period_end DESC NULLS LAST, s.id DESC
 			 LIMIT 1`,
 			[userId, KIND]
 		);
@@ -289,28 +289,47 @@ class MembershipStore {
 		);
 		if (owned.rowCount) throw Object.assign(new Error('You already have this course.'), { status: 409 });
 
-		const current = (await this.pool.query('SELECT * FROM membership_course_choices WHERE user_id = $1 AND is_current', [userId])).rows[0];
-		if (current?.course_id === courseId) return this.courseChoices(userId);
-		if (current) {
-			const { switches_left, next_switch_at } = await this.courseChoices(userId);
-			if (switches_left <= 0) {
-				throw Object.assign(
-					new Error(`You've used your ${SWITCHES_PER_YEAR} course switches for now. The next one opens ${next_switch_at.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })}.`),
-					{ status: 409 }
-				);
-			}
-		}
 		const client = await this.pool.connect();
 		try {
 			await client.query('BEGIN');
+			// One choice at a time per member (a double click can't spend two switches)
+			await client.query("SELECT pg_advisory_xact_lock(hashtext('membership_course_choice'), $1)", [userId]);
+			const current = (
+				await client.query('SELECT * FROM membership_course_choices WHERE user_id = $1 AND is_current', [userId])
+			).rows[0];
+			if (current?.course_id === courseId) {
+				await client.query('ROLLBACK');
+				return this.courseChoices(userId);
+			}
 			if (current) {
+				// Moving on from a course they've since bought outright costs no switch
+				const bought = await client.query(
+					`SELECT 1 FROM user_courses WHERE user_id = $1 AND course_id = $2 AND is_active AND NOT COALESCE(granted_by_membership, false)`,
+					[userId, current.course_id]
+				);
+				if (!bought.rowCount) {
+					const used = await client.query(
+						`SELECT switched_at FROM membership_course_switches
+						 WHERE user_id = $1 AND switched_at > NOW() - interval '12 months' ORDER BY switched_at`,
+						[userId]
+					);
+					if (used.rows.length >= SWITCHES_PER_YEAR) {
+						const opens = addMonth(used.rows[0].switched_at, 12);
+						throw Object.assign(
+							new Error(
+								`You've used your ${SWITCHES_PER_YEAR} course switches for now. The next one opens ${opens.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })}.`
+							),
+							{ status: 409 }
+						);
+					}
+					await client.query('INSERT INTO membership_course_switches (user_id, from_course_id, to_course_id) VALUES ($1, $2, $3)', [
+						userId,
+						current.course_id,
+						courseId,
+					]);
+				}
 				// The old course keeps what it released, but stops releasing
 				await client.query('UPDATE membership_course_choices SET is_current = false, next_release_at = NULL WHERE id = $1', [current.id]);
-				await client.query('INSERT INTO membership_course_switches (user_id, from_course_id, to_course_id) VALUES ($1, $2, $3)', [
-					userId,
-					current.course_id,
-					courseId,
-				]);
 			}
 			// A course chosen before picks up where it was; a new one opens its first module
 			await client.query(
@@ -321,7 +340,7 @@ class MembershipStore {
 			);
 			await client.query('COMMIT');
 		} catch (err) {
-			await client.query('ROLLBACK');
+			await client.query('ROLLBACK').catch(() => {});
 			throw err;
 		} finally {
 			client.release();
@@ -455,6 +474,18 @@ class MembershipStore {
 		});
 	}
 
+	/** Members on an active yearly Pass who still have a live monthly one (to stop it) */
+	async yearlyWithMonthly() {
+		const res = await this.pool.query(
+			`SELECT DISTINCT y.user_id FROM subscriptions y
+			 JOIN subscriptions m ON m.user_id = y.user_id AND m.subscription_type = y.subscription_type
+			 WHERE y.subscription_type = $1 AND y.plan = 'yearly' AND y.status = 'active'
+			   AND COALESCE(m.plan, 'monthly') = 'monthly' AND m.status = ANY($2)`,
+			[KIND, [...LIVE, 'granted']]
+		);
+		return res.rows.map((r) => r.user_id);
+	}
+
 	/** Admin: give a member a Monthly Pass until a date (replaces a Pass given before) */
 	async grant(userId, until, adminId) {
 		const exists = await this.pool.query('SELECT 1 FROM users WHERE id = $1', [userId]);
@@ -491,7 +522,7 @@ class MembershipStore {
 			        ${ACCESS_SQL} AS has_access, s.created_at
 			 FROM subscriptions s JOIN users u ON u.id = s.user_id
 			 WHERE s.subscription_type = $1
-			 ORDER BY s.user_id, ${ACCESS_SQL} DESC, s.current_period_end DESC NULLS LAST`,
+			 ORDER BY s.user_id, ${ACCESS_SQL} DESC, (s.plan = 'yearly') DESC NULLS LAST, (s.status = 'granted') ASC, s.current_period_end DESC NULLS LAST`,
 			[KIND]
 		);
 		return res.rows.sort((a, b) => Number(b.has_access) - Number(a.has_access) || b.created_at - a.created_at);

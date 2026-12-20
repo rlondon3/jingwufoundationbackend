@@ -369,7 +369,7 @@ class UserStore {
         INSERT INTO user_courses (user_id, course_id, start_date, progress, is_active) 
         VALUES ($1, $2, $3, $4, $5)
         ON CONFLICT (user_id, course_id) DO UPDATE
-          SET is_active = true, granted_by_membership = false, updated_at = CURRENT_TIMESTAMP
+          SET is_active = true, granted_by_membership = false, membership_modules = NULL, updated_at = CURRENT_TIMESTAMP
           WHERE user_courses.granted_by_membership
         RETURNING *
       `;
@@ -400,7 +400,8 @@ class UserStore {
 	async hasOwnEnrollment(userId, courseId) {
 		const res = await this.pool.query(
 			`SELECT 1 FROM user_courses
-			 WHERE user_id = $1 AND course_id = $2 AND (is_active OR NOT granted_by_membership)`,
+			 WHERE user_id = $1 AND course_id = $2 AND (is_active OR NOT granted_by_membership)
+			   AND NOT (granted_by_membership AND membership_modules IS NOT NULL)`,
 			[userId, courseId]
 		);
 		return res.rowCount > 0;

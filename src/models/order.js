@@ -142,6 +142,8 @@ class OrderStore {
 			const enrollmentSql = `
         SELECT id FROM user_courses 
         WHERE user_id = $1 AND course_id = $2 AND (is_active OR NOT granted_by_membership)
+          -- A course the monthly Pass opens a module a month can still be bought whole
+          AND NOT (granted_by_membership AND membership_modules IS NOT NULL)
       `;
 			const enrollmentRes = await this.pool.query(enrollmentSql, [
 				order.user_id,

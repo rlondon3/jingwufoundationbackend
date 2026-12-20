@@ -136,6 +136,25 @@ const afterRecord = async (pool, row) => {
 	return row;
 };
 
+/** 23:59:59 Pacific on a YYYY-MM-DD day, as a Date (daylight time aware) */
+const pacificEndOfDay = (day) => {
+	for (const offset of ['-07:00', '-08:00']) {
+		const d = new Date(`${day}T23:59:59${offset}`);
+		if (Number.isNaN(d.getTime())) return d;
+		const la = new Intl.DateTimeFormat('en-CA', {
+			timeZone: 'America/Los_Angeles',
+			year: 'numeric',
+			month: '2-digit',
+			day: '2-digit',
+			hour: '2-digit',
+			hourCycle: 'h23',
+		}).formatToParts(d);
+		const get = (t) => la.find((p) => p.type === t)?.value;
+		if (`${get('year')}-${get('month')}-${get('day')}` === day && get('hour') === '23') return d;
+	}
+	return new Date(`${day}T23:59:59-08:00`);
+};
+
 /* ─── Webhook hand-offs ─── */
 
 /** A subscription with its latest invoice, so a first payment still clearing gives no access yet */
@@ -243,6 +262,10 @@ const membership_route = (app) => {
 	if (process.env.NODE_ENV !== 'test') {
 		const sweep = () =>
 			refreshOverdue(pool)
+				// Retry stopping monthly Passes of members who went yearly
+				.then(async () => {
+					for (const userId of await store.yearlyWithMonthly()) await endMonthlyForYearly(pool, userId);
+				})
 				.then(() => store.syncAll())
 				.catch((err) => console.error('Membership sweep failed:', err.message));
 		setTimeout(sweep, 60 * 1000).unref();
@@ -282,8 +305,10 @@ const membership_route = (app) => {
 				throw new MembershipError(`The ${yearly ? 'yearly' : 'monthly'} Series Pass is not open yet.`, 409);
 			}
 			const priceCents = yearly ? settings.yearly_price_cents : settings.price_cents;
+			// A paid Pass blocks a second of the same plan (monthly members may go
+			// yearly). A given Pass, or a cancelled one with time left, doesn't.
 			const current = await store.current(req.user.id);
-			if (current?.has_access && (current.plan === 'yearly' || !yearly)) {
+			if (current?.has_access && LIVE.includes(current.status) && (current.plan === 'yearly' || !yearly)) {
 				throw new MembershipError(
 					current.plan === 'yearly' ? 'You already have the yearly Series Pass.' : 'You already have a Series Pass.',
 					409
@@ -326,7 +351,7 @@ const membership_route = (app) => {
 					metadata: meta,
 					subscription_data: { metadata: meta },
 					success_url: `${SITE_URL()}/app/membership/welcome?provider=stripe&session_id={CHECKOUT_SESSION_ID}`,
-					cancel_url: `${SITE_URL()}/app/series?membership=cancelled`,
+					cancel_url: `${SITE_URL()}/app?membership=cancelled`,
 				});
 				return res.json({ url: session.url });
 			}
@@ -344,7 +369,7 @@ const membership_route = (app) => {
 						shipping_preference: 'NO_SHIPPING',
 						user_action: 'SUBSCRIBE_NOW',
 						return_url: `${SITE_URL()}/app/membership/welcome?provider=paypal`,
-						cancel_url: `${SITE_URL()}/app/series?membership=cancelled`,
+						cancel_url: `${SITE_URL()}/app?membership=cancelled`,
 					},
 				},
 			});
@@ -446,8 +471,8 @@ const membership_route = (app) => {
 			const until = String(req.body?.until || '');
 			if (!Number.isInteger(userId)) throw new MembershipError('Choose a member', 400);
 			if (!/^\d{4}-\d{2}-\d{2}$/.test(until)) throw new MembershipError('Choose the date the Pass ends', 400);
-			// To the end of that day, Pacific
-			const end = new Date(`${until}T23:59:59-08:00`);
+			// To the end of that day, Pacific (PDT or PST, whichever that day is in)
+			const end = pacificEndOfDay(until);
 			if (Number.isNaN(end.getTime()) || end <= new Date()) throw new MembershipError('The end date must be in the future', 400);
 			const row = await store.grant(userId, end, req.user.id);
 			if (!row) throw new MembershipError('Member not found', 404);
@@ -488,6 +513,7 @@ const membership_route = (app) => {
 
 module.exports = {
 	membership_route,
+	pacificEndOfDay,
 	handleStripeMembershipEvent,
 	handlePayPalMembershipSubscription,
 	refreshOverdue,

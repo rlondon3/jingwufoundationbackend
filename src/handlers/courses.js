@@ -1036,10 +1036,32 @@ const courses_route = (app) => {
 	app.put('/lessons/:id', authenticationToken, requireAdmin, updateLesson);
 	app.delete('/lessons/:id', authenticationToken, requireAdmin, deleteLesson);
 
+	/** Monthly Pass: a lesson in a module not released yet can't be completed or answered */
+	const releasedLessonOnly = async (req, res, next) => {
+		try {
+			if (req.user?.is_admin) return next();
+			const lesson = (
+				await pool.query(
+					'SELECT l.module_id, m.course_id FROM lessons l JOIN modules m ON m.id = l.module_id WHERE l.id = $1',
+					[parseInt(req.params.lessonId)]
+				)
+			).rows[0];
+			if (!lesson) return next();
+			const open = await new MembershipStore(pool).openModuleIds(req.user.id, lesson.course_id);
+			if (open && !open.has(lesson.module_id)) {
+				return res.status(403).json({ error: 'This lesson opens later with your Series Pass.' });
+			}
+			return next();
+		} catch (err) {
+			return next(err);
+		}
+	};
+
 	// Progress routes
 	app.post(
 		'/lessons/:lessonId/complete',
 		authenticationToken,
+		releasedLessonOnly,
 		markLessonComplete
 	);
 	app.put(
@@ -1063,15 +1085,17 @@ const courses_route = (app) => {
 		normalizeLessonOrder
 	);
 
-	app.post('/lessons/:lessonId/submit-quiz', authenticationToken, submitQuiz);
+	app.post('/lessons/:lessonId/submit-quiz', authenticationToken, releasedLessonOnly, submitQuiz);
 	app.get(
 		'/lessons/:lessonId/quiz-responses',
 		authenticationToken,
+		releasedLessonOnly,
 		getQuizResponses
 	);
 	app.get(
 		'/lessons/:lessonId/quiz-attempts',
 		authenticationToken,
+		releasedLessonOnly,
 		getQuizAttempts
 	);
 
