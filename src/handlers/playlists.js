@@ -295,6 +295,34 @@ const playlists_route = (app) => {
 		}
 	});
 
+	/** PUT /admin/playlists/:id/articles/:articleId { after_video_id }: its place among the videos (null = at the start) */
+	app.put('/admin/playlists/:id/articles/:articleId', authenticationToken, requireAdmin, async (req, res) => {
+		const id = idParam(req, res);
+		if (id == null) return;
+		const articleId = idParam(req, res, 'articleId');
+		if (articleId == null) return;
+		try {
+			await store.placeArticle(id, articleId, req.body?.after_video_id ?? null);
+			return res.status(204).end();
+		} catch (err) {
+			return fail(res, err, 'move the article');
+		}
+	});
+
+	/** DELETE /admin/playlists/:id/articles/:articleId: out of the playlist; the article is kept */
+	app.delete('/admin/playlists/:id/articles/:articleId', authenticationToken, requireAdmin, async (req, res) => {
+		const id = idParam(req, res);
+		if (id == null) return;
+		const articleId = idParam(req, res, 'articleId');
+		if (articleId == null) return;
+		try {
+			await store.unlinkArticle(id, articleId);
+			return res.status(204).end();
+		} catch (err) {
+			return fail(res, err, 'take the article out of the playlist');
+		}
+	});
+
 	app.put('/admin/playlist-videos/:id', authenticationToken, requireAdmin, async (req, res) => {
 		const id = idParam(req, res);
 		if (id == null) return;

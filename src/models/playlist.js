@@ -133,10 +133,47 @@ class PlaylistStore {
 		const videos = (
 			await this.pool.query('SELECT * FROM playlist_videos ORDER BY playlist_id, position, id')
 		).rows;
+		// Articles placed in the playlists (drafts too), each after a video or at the start
+		const articles = (
+			await this.pool.query(
+				`SELECT id, title, slug, status, visibility, linked_playlist_id AS playlist_id,
+				        playlist_after_video_id AS after_video_id
+				 FROM blog_posts WHERE linked_playlist_id IS NOT NULL
+				 ORDER BY COALESCE(published_at, created_at), id`
+			)
+		).rows;
 		return playlists.map((p) => ({
 			...p,
 			videos: videos.filter((v) => v.playlist_id === p.id).map(adminVideo),
+			articles: articles.filter((a) => a.playlist_id === p.id).map(({ playlist_id: _p, ...a }) => a),
 		}));
+	}
+
+	/** Move an article in its playlist: after this video, or at the start (null) */
+	async placeArticle(playlistId, articleId, afterVideoId) {
+		if (afterVideoId != null) {
+			if (!Number.isInteger(afterVideoId)) throw new PlaylistError('after_video_id must be a video id');
+			const v = await this.pool.query('SELECT 1 FROM playlist_videos WHERE id = $1 AND playlist_id = $2', [
+				afterVideoId,
+				playlistId,
+			]);
+			if (!v.rowCount) throw new PlaylistError('That video is not in this playlist');
+		}
+		const res = await this.pool.query(
+			'UPDATE blog_posts SET playlist_after_video_id = $3 WHERE id = $2 AND linked_playlist_id = $1',
+			[playlistId, articleId, afterVideoId ?? null]
+		);
+		if (!res.rowCount) throw new PlaylistError('That article is not in this playlist', 404);
+	}
+
+	/** Take an article out of the playlist (the article itself is kept) */
+	async unlinkArticle(playlistId, articleId) {
+		const res = await this.pool.query(
+			`UPDATE blog_posts SET linked_playlist_id = NULL, playlist_after_video_id = NULL
+			 WHERE id = $2 AND linked_playlist_id = $1`,
+			[playlistId, articleId]
+		);
+		if (!res.rowCount) throw new PlaylistError('That article is not in this playlist', 404);
 	}
 
 	async createPlaylist(data) {
