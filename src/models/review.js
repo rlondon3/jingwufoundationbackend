@@ -427,10 +427,10 @@ class ReviewStore {
 		try {
 			const sql = `
         SELECT 
-          (SELECT COUNT(*) FROM reviews) as total_reviews,
-          (SELECT COUNT(*) FROM reviews WHERE is_published = true) as published_reviews,
-          (SELECT COUNT(*) FROM reviews WHERE is_published = false) as unpublished_reviews,
-          (SELECT ROUND(AVG(rating)::numeric, 2) FROM reviews WHERE is_published = true) as overall_average_rating,
+          (SELECT COUNT(*) FROM reviews WHERE course_id IS NOT NULL) as total_reviews,
+          (SELECT COUNT(*) FROM reviews WHERE course_id IS NOT NULL AND is_published = true) as published_reviews,
+          (SELECT COUNT(*) FROM reviews WHERE course_id IS NOT NULL AND is_published = false) as unpublished_reviews,
+          (SELECT ROUND(AVG(rating)::numeric, 2) FROM reviews WHERE course_id IS NOT NULL AND is_published = true) as overall_average_rating,
           (SELECT COUNT(*) FROM course_requests) as total_requests,
           (SELECT COUNT(*) FROM course_requests WHERE request_status = 'pending') as pending_requests,
           (SELECT COUNT(*) FROM course_requests WHERE request_status = 'approved') as approved_requests,
