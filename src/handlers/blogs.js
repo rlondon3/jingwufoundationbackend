@@ -392,6 +392,28 @@ const blog_route = (app) => {
 
 	// Public routes
 	/**
+	 * GET /members/articles: the published articles only for the e-learning,
+	 * newest first. "Signed in" articles for everyone signed in; Series Pass
+	 * articles only for members with access (and admins).
+	 */
+	app.get('/members/articles', authenticationToken, async (req, res) => {
+		try {
+			const pass = req.user?.is_admin || (await new MembershipStore(pool).hasAccess(req.user.id));
+			const result = await pool.query(
+				`SELECT id, title, slug, excerpt, banner_image, banner_focus, visibility, published_at, created_at
+				 FROM blog_posts
+				 WHERE status = 'published' AND visibility = ANY($1)
+				 ORDER BY COALESCE(published_at, created_at) DESC`,
+				[pass ? ['signed_in', 'series_pass'] : ['signed_in']]
+			);
+			return res.status(200).json({ articles: result.rows, has_pass: !!pass });
+		} catch (error) {
+			console.error('Members articles error:', error);
+			return res.status(500).json({ error: 'Failed to retrieve the articles' });
+		}
+	});
+
+	/**
 	 * An article inside the e-learning: GET /members/articles/:slug, signed in.
 	 * Public and "signed in" articles open for anyone signed in; Series Pass
 	 * articles only for members with access (and admins). Others get 403 with
