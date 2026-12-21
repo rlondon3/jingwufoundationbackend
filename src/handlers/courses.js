@@ -54,6 +54,29 @@ const splitLaunchCode = (input) => {
  * GET /courses
  */
 
+/** The school's time zone: release dates are midnight here */
+const SCHOOL_TIME_ZONE = 'America/Los_Angeles';
+
+/**
+ * Publish every Coming soon course whose release date has arrived (in the
+ * school's time zone). A Series that goes live is given to Series Pass holders
+ * at once. Returns the courses published.
+ */
+const publishDueCourses = async (pool) => {
+	const res = await pool.query(
+		`UPDATE courses SET is_published = TRUE, coming_soon = FALSE, updated_at = NOW()
+		 WHERE coming_soon AND NOT is_published AND release_date IS NOT NULL
+		   AND release_date <= (NOW() AT TIME ZONE $1)::date
+		 RETURNING id, title, is_series`,
+		[SCHOOL_TIME_ZONE]
+	);
+	for (const c of res.rows) console.log(`Released on schedule: course ${c.id} "${c.title}"`);
+	if (res.rows.some((c) => c.is_series)) {
+		await new MembershipStore(pool).syncAll().catch((err) => console.error('Membership sync after release failed:', err.message));
+	}
+	return res.rows;
+};
+
 const courses_route = (app) => {
 	// Private copies of lesson videos: catch up shortly after start, then hourly
 	if (process.env.NODE_ENV !== 'test') {
@@ -61,6 +84,16 @@ const courses_route = (app) => {
 			prepareAllLessonVideos(app.locals.pool).catch((err) => console.error('Lesson video sweep failed:', err.message));
 		setTimeout(sweep, 90 * 1000).unref();
 		setInterval(sweep, 60 * 60 * 1000).unref();
+	}
+
+	// "Coming soon" with a release date: published automatically at midnight
+	// (Pacific, the school's time) on that date. Checked every minute, and at
+	// start, so a date that passed while the server was down still publishes.
+	if (process.env.NODE_ENV !== 'test') {
+		const release = () =>
+			publishDueCourses(app.locals.pool).catch((err) => console.error('Scheduled course release failed:', err.message));
+		setTimeout(release, 20 * 1000).unref();
+		setInterval(release, 60 * 1000).unref();
 	}
 
 	const pool = app.locals.pool;
@@ -1124,3 +1157,4 @@ const courses_route = (app) => {
 };
 
 module.exports = courses_route;
+module.exports.publishDueCourses = publishDueCourses;
