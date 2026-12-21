@@ -58,22 +58,18 @@ const splitLaunchCode = (input) => {
 const SCHOOL_TIME_ZONE = 'America/Los_Angeles';
 
 /**
- * Publish every Coming soon course whose release date has arrived (in the
- * school's time zone). A Series that goes live is given to Series Pass holders
- * at once. Returns the courses published.
+ * Publish every Coming soon course (courses only, never a Series) whose
+ * release date has arrived in the school's time zone. Returns those published.
  */
 const publishDueCourses = async (pool) => {
 	const res = await pool.query(
 		`UPDATE courses SET is_published = TRUE, coming_soon = FALSE, updated_at = NOW()
-		 WHERE coming_soon AND NOT is_published AND release_date IS NOT NULL
+		 WHERE NOT is_series AND coming_soon AND NOT is_published AND release_date IS NOT NULL
 		   AND release_date <= (NOW() AT TIME ZONE $1)::date
-		 RETURNING id, title, is_series`,
+		 RETURNING id, title`,
 		[SCHOOL_TIME_ZONE]
 	);
 	for (const c of res.rows) console.log(`Released on schedule: course ${c.id} "${c.title}"`);
-	if (res.rows.some((c) => c.is_series)) {
-		await new MembershipStore(pool).syncAll().catch((err) => console.error('Membership sync after release failed:', err.message));
-	}
 	return res.rows;
 };
 
@@ -86,7 +82,7 @@ const courses_route = (app) => {
 		setInterval(sweep, 60 * 60 * 1000).unref();
 	}
 
-	// "Coming soon" with a release date: published automatically at midnight
+	// A Coming soon course (not a Series) with a release date: published automatically at midnight
 	// (Pacific, the school's time) on that date. Checked every minute, and at
 	// start, so a date that passed while the server was down still publishes.
 	if (process.env.NODE_ENV !== 'test') {
