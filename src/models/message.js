@@ -186,6 +186,7 @@ class MessageStore {
 			const sql = `
         UPDATE messages SET 
           message_status = 'read',
+          read_at = CURRENT_TIMESTAMP,
           updated_at = CURRENT_TIMESTAMP
         WHERE id = $1 
         AND sender_id != $2
@@ -201,6 +202,25 @@ class MessageStore {
 	}
 
 	/**
+	 * Read receipts: whether the other person has read each message this user
+	 * sent in the conversation, and when (read_at is empty for reads recorded
+	 * before it was kept). Null if the user isn't in the conversation.
+	 */
+	async readStatus(conversationId, userId) {
+		const member = await this.pool.query(
+			'SELECT 1 FROM conversations WHERE id = $1 AND (user1_id = $2 OR user2_id = $2)',
+			[conversationId, userId]
+		);
+		if (!member.rows.length) return null;
+		const res = await this.pool.query(
+			`SELECT id, message_status, read_at FROM messages
+			 WHERE conversation_id = $1 AND sender_id = $2 ORDER BY id`,
+			[conversationId, userId]
+		);
+		return res.rows;
+	}
+
+	/**
 	 * Mark all messages in conversation as read (for recipient)
 	 */
 	async markConversationRead(conversationId, userId) {
@@ -208,6 +228,7 @@ class MessageStore {
 			const sql = `
         UPDATE messages SET 
           message_status = 'read',
+          read_at = CURRENT_TIMESTAMP,
           updated_at = CURRENT_TIMESTAMP
         WHERE conversation_id = $1 
         AND sender_id != $2

@@ -560,6 +560,17 @@ const messages_route = (app) => {
 		getConversationMessages
 	);
 	app.put('/conversations/:id/read', authenticationToken, markConversationRead);
+	// Read receipts on the admin's own messages ("Seen 3:42 PM"); members don't get them
+	app.get('/conversations/:id/read-status', authenticationToken, requireAdmin, async (req, res) => {
+		try {
+			const rows = await new MessageStore(req.app.locals.pool).readStatus(parseInt(req.params.id, 10), req.user.id);
+			if (!rows) return res.status(404).json({ error: 'Conversation not found' });
+			return res.status(200).json(rows);
+		} catch (error) {
+			console.error('Read status error:', error);
+			return res.status(500).json({ error: 'Could not load read receipts' });
+		}
+	});
 
 	// Conversation deletion routes
 	app.delete('/conversations/:id', authenticationToken, deleteConversation); // Global delete
