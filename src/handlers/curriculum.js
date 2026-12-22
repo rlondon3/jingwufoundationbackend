@@ -2,7 +2,41 @@ const Joi = require('joi');
 const { authenticationToken, requireAdmin } = require('../middleware/auth');
 const { CurriculumStore } = require('../models/curriculum');
 const { cleanRichText, isEmptyRichText } = require('../utilis/richText');
-const { rateLimit } = require('../utilis/rateLimit');
+const { clientIp } = require('../utilis/rateLimit');
+
+/** Wrong access codes allowed per client IP per day (Pacific time) */
+const MAX_FAILURES = 5;
+const TODAY = "(NOW() AT TIME ZONE 'America/Los_Angeles')::date";
+const LOCKED = "You've used today's tries. You can try again tomorrow.";
+
+/** Tries left today for this IP */
+const triesLeft = async (pool, ip) => {
+	const r = await pool.query(`SELECT failures FROM curriculum_code_attempts WHERE ip = $1 AND day = ${TODAY}`, [ip]);
+	return Math.max(0, MAX_FAILURES - (r.rows[0]?.failures ?? 0));
+};
+
+/**
+ * Take one of today's tries before the code is checked (so guesses sent all
+ * at once can't slip past the limit). Returns the count including this try.
+ * Earlier days are cleared out.
+ */
+const takeTry = async (pool, ip) => {
+	const r = await pool.query(
+		`INSERT INTO curriculum_code_attempts (ip, day, failures) VALUES ($1, ${TODAY}, 1)
+		 ON CONFLICT (ip, day) DO UPDATE SET failures = curriculum_code_attempts.failures + 1
+		 RETURNING failures`,
+		[ip]
+	);
+	pool.query(`DELETE FROM curriculum_code_attempts WHERE day < ${TODAY} - 1`).catch(() => {});
+	return r.rows[0].failures;
+};
+
+/** A right code: give the try back */
+const returnTry = (pool, ip) =>
+	pool.query(
+		`UPDATE curriculum_code_attempts SET failures = GREATEST(failures - 1, 0) WHERE ip = $1 AND day = ${TODAY}`,
+		[ip]
+	);
 
 /** Rich text from the editor: cleaned; empty becomes null */
 const rich = (raw) => {
@@ -18,7 +52,6 @@ const rich = (raw) => {
  */
 const curriculum_route = (app) => {
 	const store = (req) => new CurriculumStore(req.app.locals.pool);
-	const unlockLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 20 });
 
 	app.get('/curriculum', async (req, res) => {
 		try {
@@ -29,12 +62,39 @@ const curriculum_route = (app) => {
 		}
 	});
 
-	app.post('/curriculum/:key/unlock', unlockLimit, async (req, res) => {
+	// Tries left today, so the page can hide the code box once they're used
+	app.get('/curriculum/attempts', async (req, res) => {
+		try {
+			const left = await triesLeft(req.app.locals.pool, clientIp(req));
+			return res.status(200).json({ tries_left: left, locked: left === 0 });
+		} catch (error) {
+			console.error('Curriculum attempts error:', error);
+			return res.status(500).json({ error: 'Could not check' });
+		}
+	});
+
+	// 5 wrong codes per IP per day (both syllabi together); a right code costs nothing
+	app.post('/curriculum/:key/unlock', async (req, res) => {
 		const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
 		if (!code || code.length > 200) return res.status(400).json({ error: 'Enter the access code' });
 		try {
+			const pool = req.app.locals.pool;
+			const ip = clientIp(req);
+			const used = await takeTry(pool, ip);
+			if (used > MAX_FAILURES) {
+				await returnTry(pool, ip); // keep the count at the limit
+				return res.status(429).json({ error: LOCKED, tries_left: 0, locked: true });
+			}
 			const token = await store(req).unlock(req.params.key, code);
-			if (!token) return res.status(403).json({ error: 'That code is not right' });
+			if (token) await returnTry(pool, ip);
+			if (!token) {
+				const left = MAX_FAILURES - used;
+				return res.status(left === 0 ? 429 : 403).json({
+					error: left === 0 ? LOCKED : `That code is not right. ${left} ${left === 1 ? 'try' : 'tries'} left today.`,
+					tries_left: left,
+					locked: left === 0,
+				});
+			}
 			return res.status(200).json({ token });
 		} catch (error) {
 			console.error('Curriculum unlock error:', error);
