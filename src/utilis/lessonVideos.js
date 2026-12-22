@@ -1,5 +1,6 @@
 const { parseCloudinaryVideoUrl } = require('../models/media');
 const { makePrivate, destroyPrivate, playUrl } = require('./cloudinaryPrivate');
+const { deleteOriginalIfUnused } = require('./cloudinaryOriginals');
 
 /**
  * Private copies of lesson videos.
@@ -62,6 +63,8 @@ const prepareLessonVideo = async (pool, lessonId) => {
 			[lesson.id, copy.privateId, copy.format, lesson.content_url]
 		);
 		await destroyQuietly(saved.rowCount ? [lesson.private_id] : [copy.privateId]);
+		// Students play the copy now: the public upload isn't needed unless used elsewhere
+		if (saved.rowCount) await deleteOriginalIfUnused(pool, source);
 	} catch (err) {
 		console.error(`Private copy of lesson ${lessonId}'s video failed:`, err.message);
 	} finally {

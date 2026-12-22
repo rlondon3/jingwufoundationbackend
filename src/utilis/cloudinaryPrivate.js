@@ -98,6 +98,9 @@ const makePrivate = async (publicUrl, { move, folder }) => {
 	return { privateId: result.public_id, format: result.format || format, duration: result.duration ?? null };
 };
 
+/** Delete a public upload (and its cached copies on the CDN) */
+const destroyPublic = (publicId) => callApi('destroy', { public_id: publicId, type: 'upload', invalidate: 'true' });
+
 const destroyPrivate = (privateId) =>
 	callApi('destroy', { public_id: privateId, type: 'authenticated', invalidate: 'true' });
 
@@ -153,4 +156,4 @@ const privateVideoInfo = async (privateId) => {
 	return { duration: Number(body.duration) || 0, format: body.format, bytes: body.bytes };
 };
 
-module.exports = { makePrivate, destroyPrivate, playUrl, stillUrl, parsePublicVideo, signedUpload, privateVideoInfo };
+module.exports = { makePrivate, destroyPrivate, destroyPublic, playUrl, stillUrl, parsePublicVideo, signedUpload, privateVideoInfo };

@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const Joi = require('joi');
 const { parseYouTubeId, parseCloudinaryVideoUrl } = require('./media');
 const { makePrivate, destroyPrivate, playUrl, stillUrl } = require('../utilis/cloudinaryPrivate');
+const { deleteOriginalIfUnused } = require('../utilis/cloudinaryOriginals');
 const { withTransaction } = require('../utilis/db');
 
 /**
@@ -252,6 +253,7 @@ class PlaylistStore {
 			if (err.code === '23503') throw new PlaylistError('Playlist not found', 404);
 			throw err;
 		});
+		await this.dropCopiedOriginal(src, data);
 		return adminVideo(res.rows[0]);
 	}
 
@@ -342,7 +344,13 @@ class PlaylistStore {
 		}
 		// The old private copy goes once the new video is saved
 		if (src && cur.private_id && cur.private_id !== src.private_id) await destroyCopies([cur.private_id]);
+		await this.dropCopiedOriginal(src, data);
 		return adminVideo(res.rows[0]);
+	}
+
+	/** A pasted Cloudinary address was copied (an upload was moved): its original goes unless used elsewhere */
+	async dropCopiedOriginal(src, data) {
+		if (src?.source === 'cloudinary' && !data.uploaded) await deleteOriginalIfUnused(this.pool, src.video_url);
 	}
 
 	/* ─── Series playlists: the Series is the source ─── */
