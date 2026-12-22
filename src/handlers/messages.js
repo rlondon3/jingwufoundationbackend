@@ -6,6 +6,12 @@ const {
 	validateConversation,
 } = require('../models/message');
 const { broadcastNewMessage, broadcastMessageRead } = require('./messageEvents');
+
+// Members never learn whether or when their messages were read: read state stays admin-only
+const hideReads = (rows, viewer) =>
+	viewer?.is_admin || !Array.isArray(rows)
+		? rows
+		: rows.map(({ message_status, read_at, is_read, ...m }) => m);
 const {
 	authenticationToken,
 	authenticateUserId,
@@ -44,7 +50,7 @@ const getUserConversations = async (req, res) => {
 						text: conv.latest_message,
 						sender_id: conv.latest_sender_id,
 						sent_at: conv.last_message_at,
-						is_read: conv.latest_message_status === 'read',
+						...(req.user?.is_admin ? { is_read: conv.latest_message_status === 'read' } : {}),
 				  }
 				: null,
 			other_user: {
@@ -150,7 +156,7 @@ const getConversationMessages = async (req, res) => {
 			offset
 		);
 
-		return res.status(200).json(messages);
+		return res.status(200).json(hideReads(messages, req.user));
 	} catch (error) {
 		if (isAccessDenied(error)) return accessDenied(res);
 		console.error('Get conversation messages error:', error);
@@ -397,7 +403,7 @@ const getUserDeletedMessages = async (req, res) => {
 		const store = new MessageStore(req.app.locals.pool);
 		const messages = await store.getUserDeletedMessages(userId, limit);
 
-		return res.status(200).json(messages);
+		return res.status(200).json(hideReads(messages, req.user));
 	} catch (error) {
 		console.error('Get user deleted messages error:', error);
 		return res.status(500).json({ error: 'Failed to get deleted messages' });
@@ -442,7 +448,7 @@ const getRecentMessages = async (req, res) => {
 		const store = new MessageStore(req.app.locals.pool);
 		const messages = await store.getRecentMessages(userId, limit);
 
-		return res.status(200).json(messages);
+		return res.status(200).json(hideReads(messages, req.user));
 	} catch (error) {
 		console.error('Get recent messages error:', error);
 		return res.status(500).json({ error: 'Failed to get recent messages' });
@@ -476,7 +482,7 @@ const searchMessages = async (req, res) => {
 		const store = new MessageStore(req.app.locals.pool);
 		const messages = await store.searchMessages(userId, searchTerm, limit);
 
-		return res.status(200).json(messages);
+		return res.status(200).json(hideReads(messages, req.user));
 	} catch (error) {
 		console.error('Search messages error:', error);
 		return res.status(500).json({ error: 'Failed to search messages' });

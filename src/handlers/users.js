@@ -21,6 +21,9 @@ const forViewer = (user, viewer) => {
 		// "What would you like to learn?" is for the admin only
 		delete visible.learning_interest;
 		delete visible.learning_interest_at;
+		// When someone was last on the site is for the admin only (no "online" signal to members)
+		delete visible.last_seen_at;
+		delete visible.last_login;
 	}
 	return visible;
 };
