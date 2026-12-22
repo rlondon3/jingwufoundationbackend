@@ -174,6 +174,7 @@ const sendMessage = async (req, res) => {
 			sender_id: req.user.id,
 			recipient_id: req.body.recipient_id,
 			text: req.body.text,
+			reply_to_id: req.body.reply_to_id ?? null,
 		};
 
 		// Validate message data
@@ -186,7 +187,8 @@ const sendMessage = async (req, res) => {
 		const message = await store.sendMessage(
 			messageData.sender_id,
 			messageData.recipient_id,
-			messageData.text
+			messageData.text,
+			messageData.reply_to_id
 		);
 
 		// Broadcast new message event to recipient via SSE

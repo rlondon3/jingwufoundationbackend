@@ -129,9 +129,17 @@ class MessageStore {
         SELECT 
           m.*,
           u.name as sender_name,
-          u.avatar as sender_avatar
+          u.avatar as sender_avatar,
+          -- the message this one replies to (hidden if this viewer deleted it)
+          CASE WHEN r.id IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM message_deletions rd WHERE rd.message_id = r.id AND rd.user_id = $2
+          ) THEN LEFT(r.text, 200) END AS reply_to_text,
+          r.sender_id AS reply_to_sender_id,
+          ru.name AS reply_to_sender_name
         FROM messages m
         JOIN users u ON m.sender_id = u.id
+        LEFT JOIN messages r ON r.id = m.reply_to_id
+        LEFT JOIN users ru ON ru.id = r.sender_id
         WHERE m.conversation_id = $1
         AND NOT EXISTS (
           SELECT 1 FROM message_deletions md 
@@ -156,7 +164,7 @@ class MessageStore {
 	/**
 	 * Send new message
 	 */
-	async sendMessage(senderId, recipientId, text) {
+	async sendMessage(senderId, recipientId, text, replyToId = null) {
 		try {
 			// Get or create conversation
 			const conversationId = await this.getOrCreateConversation(
@@ -166,12 +174,25 @@ class MessageStore {
 
 			// Insert message
 			const sql = `
-        INSERT INTO messages (conversation_id, sender_id, text, message_status, sent_at)
-        VALUES ($1, $2, $3, 'sent', CURRENT_TIMESTAMP) RETURNING *
+        INSERT INTO messages (conversation_id, sender_id, text, message_status, sent_at, reply_to_id)
+        VALUES ($1, $2, $3, 'sent', CURRENT_TIMESTAMP,
+          -- only a message from this same conversation can be replied to
+          (SELECT id FROM messages WHERE id = $4 AND conversation_id = $1))
+        RETURNING *
       `;
 
-			const res = await this.pool.query(sql, [conversationId, senderId, text]);
-			return res.rows[0];
+			const res = await this.pool.query(sql, [conversationId, senderId, text, replyToId]);
+			const message = res.rows[0];
+			if (message.reply_to_id) {
+				const q = await this.pool.query(
+					`SELECT r.sender_id AS reply_to_sender_id, ru.name AS reply_to_sender_name,
+					        LEFT(r.text, 200) AS reply_to_text
+					 FROM messages r JOIN users ru ON ru.id = r.sender_id WHERE r.id = $1`,
+					[message.reply_to_id]
+				);
+				Object.assign(message, q.rows[0]);
+			}
+			return message;
 		} catch (error) {
 			throw new Error(`Could not send message: ${error}`);
 		}
@@ -652,6 +673,7 @@ function validateMessage(message) {
 		sender_id: Joi.number().integer().positive().required(),
 		recipient_id: Joi.number().integer().positive().required(),
 		text: Joi.string().min(1).max(2000).required(),
+		reply_to_id: Joi.number().integer().positive().allow(null),
 	});
 
 	return messageSchema.validate(message);

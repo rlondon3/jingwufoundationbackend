@@ -38,14 +38,19 @@ const clean = (v, max) => String(v ?? '').trim().slice(0, max);
 
 /** The member's monthly Q&A: whether they have one, and whether it's used */
 const qaStatus = async (pool, userId) => {
-	const plan = await new MembershipStore(pool).planWithAccess(userId);
-	if (!plan) return { eligible: false };
+	const store = new MembershipStore(pool);
+	const plan = await store.planWithAccess(userId);
+	if (!plan) {
+		// Whether anyone can join right now (the Series Pass switched on, with a price)
+		const s = await store.settings();
+		return { eligible: false, pass_open: !!(s.available || s.yearly_available) };
+	}
 	const { key, next } = pacificMonth();
 	const used = await pool.query(
 		'SELECT created_at FROM membership_qa_sessions WHERE user_id = $1 AND month = $2',
 		[userId, key]
 	);
-	return { eligible: true, used: used.rowCount > 0, used_at: used.rows[0]?.created_at || null, next_on: next };
+	return { eligible: true, plan, used: used.rowCount > 0, used_at: used.rows[0]?.created_at || null, next_on: next };
 };
 
 const renderEmail = ({ member, q, link }) => {
@@ -116,6 +121,17 @@ const membership_qa_route = (app) => {
 			if (!q.questions.length) return res.status(400).json({ error: 'Write at least one question.' });
 
 			const member = (await pool.query('SELECT id, name, email FROM users WHERE id = $1', [userId])).rows[0];
+			// Sent from a message the admin flagged as a feedback request: that question counts toward this session
+			const fromMessageId = parseInt(body.from_message_id, 10) || null;
+			const fromMessage = fromMessageId
+				? (
+						await pool.query(
+							`SELECT id FROM messages WHERE id = $1 AND sender_id = $2
+							   AND feedback_flagged_at IS NOT NULL AND feedback_flag_response IS DISTINCT FROM 'used_qa'`,
+							[fromMessageId, userId]
+						)
+				  ).rows[0]
+				: null;
 			const { key, next } = pacificMonth();
 
 			// Claim this month's session first: the unique key stops a second one
@@ -126,6 +142,13 @@ const membership_qa_route = (app) => {
 			);
 			if (!claim.rowCount) {
 				return res.status(409).json({ error: "You've used this month's Q&A session.", next_on: next });
+			}
+
+			if (fromMessage) {
+				await pool.query(
+					`UPDATE messages SET feedback_flag_response = 'used_qa', feedback_flag_responded_at = NOW() WHERE id = $1`,
+					[fromMessage.id]
+				);
 			}
 
 			const notes = [
@@ -165,7 +188,8 @@ const membership_qa_route = (app) => {
 					const message = await new MessageStore(pool).sendMessage(
 						userId,
 						admin.id,
-						`Series Pass Q&A (${key})\n\n${notes.replace('[Series Pass monthly Q&A]\n', '')}`
+						`Series Pass Q&A (${key})\n\n${notes.replace('[Series Pass monthly Q&A]\n', '')}`,
+						fromMessage?.id || null
 					);
 					broadcastNewMessage(admin.id, { conversationId: message.conversation_id, message });
 				} catch (err) {
