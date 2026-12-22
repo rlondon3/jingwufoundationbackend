@@ -27,8 +27,9 @@ const getPublicTestimonials = async (req, res) => {
 			return res.status(400).json({ error: 'Limit must be between 1 and 100' });
 		}
 
+		const courseId = req.query.course_id ? parseInt(req.query.course_id, 10) || null : null;
 		const store = new TestimonialsStore(req.app.locals.pool);
-		const testimonials = await store.getPublicTestimonials(limit, featuredOnly);
+		const testimonials = await store.getPublicTestimonials(limit, featuredOnly, courseId);
 
 		return res.status(200).json(testimonials);
 	} catch (error) {

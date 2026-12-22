@@ -96,8 +96,9 @@ class UserStore {
 		try {
 			const sql = `
         INSERT INTO users (name, email, avatar, username, password, is_admin, city, country, martial_art, experience, current_courses,
-          learning_interest, learning_interest_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::text, CASE WHEN $12::text IS NULL THEN NULL ELSE now() END)
+          learning_interest, learning_interest_at, first_name, last_name, feedback_consent, feedback_consent_at, terms_version)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::text, CASE WHEN $12::text IS NULL THEN NULL ELSE now() END,
+          $13, $14, $15::boolean, CASE WHEN $15::boolean THEN now() ELSE NULL END, $16)
         RETURNING *
       `;
 
@@ -119,6 +120,10 @@ class UserStore {
 				user.experience,
 				user.current_courses || [],
 				user.learning_interest || null,
+				user.first_name || null,
+				user.last_name || null,
+				user.feedback_consent === true,
+				user.terms_version || null,
 			]);
 
 			// Create privacy settings for new user
@@ -167,6 +172,8 @@ class UserStore {
           martial_art=($9), 
           experience=($10), 
           current_courses=($11),
+          first_name=COALESCE($13, first_name),
+          last_name=COALESCE($14, last_name),
           updated_at=CURRENT_TIMESTAMP
         WHERE id=($12) RETURNING *
       `;
@@ -189,6 +196,8 @@ class UserStore {
 				user.experience,
 				user.current_courses || [],
 				id,
+				user.first_name ?? null,
+				user.last_name ?? null,
 			]);
 
 			// Update privacy settings if provided
@@ -717,6 +726,11 @@ function handleUserErrors(user) {
 		martial_art: Joi.string().allow('').required(),
 		experience: Joi.number().integer().min(0).max(100).required(),
 		learning_interest: Joi.string().valid(...LEARNING_INTERESTS).allow(null).optional(),
+		// Feedback license: checked in utilis/publicName (letters, spaces, hyphens, apostrophes)
+		first_name: Joi.string().max(40).optional(),
+		last_name: Joi.string().max(40).optional(),
+		feedback_consent: Joi.boolean().optional(),
+		terms_version: Joi.string().max(20).optional(),
 		current_courses: Joi.array().items(Joi.number().integer()).default([]),
 		privacy: Joi.object({
 			profile: Joi.string().valid('public', 'private').default('public'),

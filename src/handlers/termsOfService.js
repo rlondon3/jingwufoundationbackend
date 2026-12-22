@@ -1,3 +1,4 @@
+const { CURRENT_TERMS_VERSION } = require('../utilis/termsVersion');
 const net = require('net');
 require('dotenv').config();
 const {
@@ -56,7 +57,7 @@ const terms_route = (app) => {
 
 		try {
 			const currentVersion =
-				version || process.env.CURRENT_TOS_VERSION || '1.0';
+				version || CURRENT_TERMS_VERSION();
 			const hasAccepted = await store.hasAcceptedCurrentTerms(
 				userId,
 				currentVersion
@@ -88,7 +89,7 @@ const terms_route = (app) => {
 
 		try {
 			const currentVersion =
-				version || process.env.CURRENT_TOS_VERSION || '1.0';
+				version || CURRENT_TERMS_VERSION();
 
 			// Validate input
 			const { error } = handleTermsErrors({
@@ -163,7 +164,7 @@ const terms_route = (app) => {
 
 		try {
 			const currentVersion =
-				version || process.env.CURRENT_TOS_VERSION || '1.0';
+				version || CURRENT_TERMS_VERSION();
 			const users = await store.getUsersWithoutCurrentTerms(currentVersion);
 
 			return res.status(200).json({
@@ -188,7 +189,7 @@ const terms_route = (app) => {
 
 		try {
 			const currentVersion =
-				version || process.env.CURRENT_TOS_VERSION || '1.0';
+				version || CURRENT_TERMS_VERSION();
 			const stats = await store.getAcceptanceStats(currentVersion);
 
 			return res.status(200).json({
@@ -215,7 +216,7 @@ const terms_route = (app) => {
 		}
 
 		try {
-			const currentVersion = process.env.CURRENT_TOS_VERSION || '1.0';
+			const currentVersion = CURRENT_TERMS_VERSION();
 			const hasAccepted = await store.hasAcceptedCurrentTerms(
 				userId,
 				currentVersion

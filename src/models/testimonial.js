@@ -1,4 +1,5 @@
 require('dotenv').config();
+const { attributionLine, publicName } = require('../utilis/publicName');
 const Joi = require('joi');
 
 /**
@@ -17,32 +18,53 @@ class TestimonialsStore {
 	/**
 	 * Get all approved and public testimonials
 	 */
-	async getPublicTestimonials(limit = null, featuredOnly = false) {
+	async getPublicTestimonials(limit = null, featuredOnly = false, courseId = null) {
 		try {
+			// A testimonial from a member's message: the name line is derived from
+			// their profile now ("First L., Art, N years"), and it is left out if
+			// they were flagged or have no consent on record
+			const params = [];
 			let sql = `
 				SELECT 
-					id, student_name, student_location, instructor_context,
-					testimonial_text, photo_url, video_url, is_featured,
-					submitted_at, approved_at
-				FROM testimonials 
-				WHERE is_approved = true AND is_public = true
+					t.id, t.student_name, t.student_location, t.instructor_context,
+					t.testimonial_text, t.photo_url, t.video_url, t.is_featured,
+					t.submitted_at, t.approved_at, t.course_id,
+					u.first_name, u.last_name, u.martial_art, u.experience
+				FROM testimonials t
+				LEFT JOIN users u ON u.id = t.user_id
+				WHERE t.is_approved = true AND t.is_public = true
+					AND (t.user_id IS NULL OR (u.feedback_consent AND NOT u.name_flagged))
 			`;
 
 			if (featuredOnly) {
-				sql += ` AND is_featured = true`;
+				sql += ` AND t.is_featured = true`;
+			}
+			if (courseId) {
+				params.push(courseId);
+				sql += ` AND t.course_id = $${params.length}`;
 			}
 
-			sql += ` ORDER BY is_featured DESC, approved_at DESC`;
+			sql += ` ORDER BY t.is_featured DESC, t.approved_at DESC`;
 
 			if (limit) {
-				sql += ` LIMIT $1`;
+				params.push(limit);
+				sql += ` LIMIT $${params.length}`;
 			}
 
-			const res = limit
-				? await this.pool.query(sql, [limit])
-				: await this.pool.query(sql);
+			const res = await this.pool.query(sql, params);
 
-			return res.rows;
+			return res.rows.map(({ first_name, last_name, martial_art, experience, ...t }) => {
+				if (!first_name) return t;
+				const line = attributionLine({ first_name, last_name, martial_art, experience });
+				const name = publicName(first_name, last_name);
+				return {
+					...t,
+					student_name: name || t.student_name,
+					// "Taijiquan, 25 years" (the name is shown on its own line)
+					instructor_context: line ? line.slice(name.length + 2) : t.instructor_context,
+					attribution: line,
+				};
+			});
 		} catch (error) {
 			throw new Error(`Can't retrieve public testimonials: ${error}`);
 		}

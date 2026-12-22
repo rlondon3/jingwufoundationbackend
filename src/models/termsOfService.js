@@ -100,6 +100,8 @@ class TermsOfServiceStore {
 				ipAddress,
 				userAgent,
 			]);
+			// The member's account notes the version they last accepted
+			await this.pool.query('UPDATE users SET terms_version = $2 WHERE id = $1', [userId, version]);
 			return res.rows[0];
 		} catch (error) {
 			throw new Error(`Could not accept terms of service: ${error}`);

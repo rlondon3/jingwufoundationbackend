@@ -1,0 +1,13 @@
+DROP TABLE IF EXISTS terms_update_emails;
+DROP INDEX IF EXISTS idx_testimonials_source;
+DROP INDEX IF EXISTS idx_testimonials_course;
+ALTER TABLE testimonials DROP COLUMN IF EXISTS course_id;
+ALTER TABLE testimonials DROP COLUMN IF EXISTS source_id;
+ALTER TABLE testimonials DROP COLUMN IF EXISTS source_type;
+ALTER TABLE testimonials DROP COLUMN IF EXISTS user_id;
+ALTER TABLE users DROP COLUMN IF EXISTS name_flagged;
+ALTER TABLE users DROP COLUMN IF EXISTS terms_version;
+ALTER TABLE users DROP COLUMN IF EXISTS feedback_consent_at;
+ALTER TABLE users DROP COLUMN IF EXISTS feedback_consent;
+ALTER TABLE users DROP COLUMN IF EXISTS last_name;
+ALTER TABLE users DROP COLUMN IF EXISTS first_name;

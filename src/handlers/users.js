@@ -8,6 +8,8 @@ const { generateToken } = require('../middleware/auth');
 const { TermsOfServiceStore } = require('../models/termsOfService');
 const { auditInfo } = require('./termsOfService');
 const { sendPlatformWelcome } = require('../utilis/platformWelcome');
+const { profileError, nameError, artError, yearsError } = require('../utilis/publicName');
+const { CURRENT_TERMS_VERSION } = require('../utilis/termsVersion');
 
 // Never send password hashes to the client
 const withoutPassword = ({ password, ...user }) => user;
@@ -15,7 +17,12 @@ const withoutPassword = ({ password, ...user }) => user;
 // Members only see their own email; admins see everyone's
 const forViewer = (user, viewer) => {
 	const visible = withoutPassword(user);
+	// The publication flag is for admins only
+	if (!viewer?.is_admin) delete visible.name_flagged;
 	if (!viewer?.is_admin && String(viewer?.id) !== String(visible.id)) {
+		delete visible.feedback_consent;
+		delete visible.feedback_consent_at;
+		delete visible.terms_version;
 		delete visible.email;
 		delete visible.newsletter_unsubscribed_at;
 		// "What would you like to learn?" is for the admin only
@@ -127,9 +134,24 @@ const users_route = (app) => {
 	 * POST /create/user - public endpoint
 	 */
 	const create = async (req, res) => {
+		// First and last name, art and years: required, checked and never altered
+		// (feedback may be published as "First L., Art, N years")
+		const first_name = typeof req.body.first_name === 'string' ? req.body.first_name.trim() : '';
+		const last_name = typeof req.body.last_name === 'string' ? req.body.last_name.trim() : '';
+		const art = typeof req.body.martial_art === 'string' ? req.body.martial_art.trim() : '';
+		const profileProblem = profileError({ first_name, last_name, art, years: req.body.experience });
+		if (profileProblem) return res.status(400).json({ error: profileProblem });
+		if (req.body.feedback_consent !== true) {
+			return res.status(400).json({ error: 'Please agree that your feedback may be published, to create an account.' });
+		}
+
 		// Map request body to our new schema structure
 		const user = {
-			name: req.body.name,
+			first_name,
+			last_name,
+			feedback_consent: true,
+			terms_version: CURRENT_TERMS_VERSION(),
+			name: `${first_name} ${last_name}`,
 			email: req.body.email,
 			avatar: req.body.avatar || '',
 			username: req.body.username,
@@ -137,8 +159,8 @@ const users_route = (app) => {
 			is_admin: req.body.is_admin || false,
 			city: req.body.city,
 			country: req.body.country,
-			martial_art: req.body.martial_art || '',
-			experience: parseInt(req.body.experience, 10) || 0,
+			martial_art: art,
+			experience: Number(req.body.experience),
 			learning_interest: req.body.learning_interest || null,
 			current_courses: req.body.current_courses || [],
 			privacy: {
@@ -182,7 +204,7 @@ const users_route = (app) => {
 			try {
 				await termsStore.acceptTerms(
 					newUser.id,
-					process.env.CURRENT_TOS_VERSION || '1.0',
+					CURRENT_TERMS_VERSION(),
 					cleanIpAddress,
 					userAgent
 				);
@@ -249,6 +271,26 @@ const users_route = (app) => {
 				current_courses: req.body.current_courses,
 				privacy: req.body.privacy,
 			};
+
+			// First and last name (published feedback shows "First L."): checked,
+			// never altered, and the full name follows them
+			if (req.body.first_name !== undefined || req.body.last_name !== undefined) {
+				const first = typeof req.body.first_name === 'string' ? req.body.first_name.trim() : '';
+				const last = typeof req.body.last_name === 'string' ? req.body.last_name.trim() : '';
+				const problem = nameError(first, 'first name') || nameError(last, 'last name');
+				if (problem) return res.status(400).json({ error: problem });
+				user.first_name = first;
+				user.last_name = last;
+				user.name = `${first} ${last}`;
+			}
+			// A member who agreed to publication keeps a valid art and years
+			if (currentUser.feedback_consent && !currentUser.is_admin) {
+				const problem =
+					(user.martial_art !== undefined && artError(user.martial_art)) ||
+					(user.experience !== undefined && yearsError(user.experience));
+				if (problem) return res.status(400).json({ error: problem });
+				if (typeof user.martial_art === 'string') user.martial_art = user.martial_art.trim();
+			}
 
 			// Validate user data
 			const { error } = handleUserErrors(user);

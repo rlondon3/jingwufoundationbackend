@@ -132,4 +132,4 @@ const renderFeedbackThanks = ({ title, code, discountPercent, expiresAt }) => {
 	return { subject: `Your ${discountPercent}% code, with thanks`, html, text };
 };
 
-module.exports = { renderFeedbackRequest, renderFeedbackThanks, feedbackUrl };
+module.exports = { renderFeedbackRequest, renderFeedbackThanks, feedbackUrl, layout, p, button, SIGN_OFF, SIGN_OFF_TEXT, SITE_URL };
