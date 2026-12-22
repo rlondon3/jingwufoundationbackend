@@ -18,7 +18,8 @@ const CLASS_DESCRIPTION_HTML_MAX = 50000;
  * (/classes/:id/<kind>) linked from the class card. Kind -> column.
  */
 const CLASS_DOCUMENTS = {
-	syllabus: { column: 'syllabus', name: 'syllabus' },
+	// Its own document (admin > Syllabus), linked by classes.syllabus_id; read through the join
+	syllabus: { column: 'syllabus', name: 'syllabus', linked: true },
 	'grading-rubric': { column: 'grading_rubric', name: 'grading rubric' },
 };
 
@@ -40,13 +41,16 @@ class ClassesStore {
         SELECT 
           c.*,
           (COUNT(ce.id) + COUNT(cme.id)) as current_enrollment,
+          -- The syllabus it links to (admin > Syllabus)
+          sy.content AS syllabus, sy.updated_at AS syllabus_updated_at, sy.title AS syllabus_title,
           COUNT(cw.id) as waitlist_count
         FROM classes c
+        LEFT JOIN syllabi sy ON sy.id = c.syllabus_id
         LEFT JOIN class_enrollments ce ON c.id = ce.class_id AND ce.status = 'enrolled'
         LEFT JOIN class_manual_enrollments cme ON c.id = cme.class_id AND cme.status = 'enrolled'
         LEFT JOIN class_waitlist cw ON c.id = cw.class_id AND cw.status = 'waiting'
         WHERE c.is_published = true
-        GROUP BY c.id
+        GROUP BY c.id, sy.id
         ORDER BY c.class_name, c.start_time
       `;
 
@@ -105,13 +109,16 @@ class ClassesStore {
         SELECT 
           c.*,
           (COUNT(ce.id) + COUNT(cme.id)) as current_enrollment,
+          -- The syllabus it links to (admin > Syllabus)
+          sy.content AS syllabus, sy.updated_at AS syllabus_updated_at, sy.title AS syllabus_title,
           COUNT(cw.id) as waitlist_count
         FROM classes c
+        LEFT JOIN syllabi sy ON sy.id = c.syllabus_id
         LEFT JOIN class_enrollments ce ON c.id = ce.class_id AND ce.status = 'enrolled'
         LEFT JOIN class_manual_enrollments cme ON c.id = cme.class_id AND cme.status = 'enrolled'
         LEFT JOIN class_waitlist cw ON c.id = cw.class_id AND cw.status = 'waiting'
         WHERE c.id = $1
-        GROUP BY c.id
+        GROUP BY c.id, sy.id
       `;
 
 			const res = await this.pool.query(sql, [id]);
@@ -322,7 +329,7 @@ class ClassesStore {
 	 */
 	async setDocument(id, kind, html) {
 		const doc = CLASS_DOCUMENTS[kind];
-		if (!doc) throw new Error(`Unknown class document: ${kind}`);
+		if (!doc || doc.linked) throw new Error(`Not a class document: ${kind}`);
 		const col = doc.column; // from the fixed list above, never from input
 		const res = await this.pool.query(
 			`UPDATE classes
@@ -820,12 +827,15 @@ class ClassesStore {
         SELECT 
           c.*,
           (COUNT(ce.id) + COUNT(cme.id)) as current_enrollment,
+          -- The syllabus it links to (admin > Syllabus)
+          sy.content AS syllabus, sy.updated_at AS syllabus_updated_at, sy.title AS syllabus_title,
           COUNT(cw.id) as waitlist_count
         FROM classes c
+        LEFT JOIN syllabi sy ON sy.id = c.syllabus_id
         LEFT JOIN class_enrollments ce ON c.id = ce.class_id AND ce.status = 'enrolled'
         LEFT JOIN class_manual_enrollments cme ON c.id = cme.class_id AND cme.status = 'enrolled'
         LEFT JOIN class_waitlist cw ON c.id = cw.class_id AND cw.status = 'waiting'
-        GROUP BY c.id
+        GROUP BY c.id, sy.id
         ORDER BY c.created_at DESC
       `;
 

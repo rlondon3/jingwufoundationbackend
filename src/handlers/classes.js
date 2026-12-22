@@ -623,8 +623,8 @@ const classes_route = (app) => {
 	app.get('/admin/classes', authenticationToken, requireAdmin, getAllClasses);
 	app.post('/admin/classes', authenticationToken, requireAdmin, createClass);
 	app.put('/admin/classes/:id', authenticationToken, requireAdmin, updateClass);
-	// Syllabus and grading rubric (/admin/classes/:id/syllabus, .../grading-rubric)
-	for (const kind of Object.keys(CLASS_DOCUMENTS)) {
+	// Grading rubric (/admin/classes/:id/grading-rubric). Syllabi are linked in admin > Syllabus.
+	for (const kind of Object.keys(CLASS_DOCUMENTS).filter((k) => !CLASS_DOCUMENTS[k].linked)) {
 		app.put(`/admin/classes/:id/${kind}`, authenticationToken, requireAdmin, saveClassDocument(kind));
 		app.delete(`/admin/classes/:id/${kind}`, authenticationToken, requireAdmin, deleteClassDocument(kind));
 	}

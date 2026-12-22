@@ -104,7 +104,7 @@ const curriculum_route = (app) => {
 
 	app.post('/curriculum/:key/syllabus', async (req, res) => {
 		try {
-			const s = await store(req).protectedSyllabus(req.params.key, req.body?.token);
+			const s = await store(req).stageSyllabus(req.params.key, req.body?.token);
 			if (!s) return res.status(403).json({ error: 'Access code needed' });
 			return res.status(200).json(s);
 		} catch (error) {
@@ -133,7 +133,6 @@ const curriculum_route = (app) => {
 			.allow('', null)
 			.messages({ 'string.pattern.base': 'The link must start with / (a page on the site) or https://' }),
 		link_label: Joi.string().trim().max(80).allow('', null),
-		protected_syllabus: Joi.string().max(500000).allow('', null),
 	});
 
 	app.put('/admin/curriculum/:key', authenticationToken, requireAdmin, async (req, res) => {
@@ -146,15 +145,11 @@ const curriculum_route = (app) => {
 			link_url: value.link_url === undefined ? undefined : empty(value.link_url),
 			link_label: value.link_label === undefined ? undefined : empty(value.link_label),
 			description: value.description === undefined ? undefined : rich(value.description),
-			protected_syllabus: value.protected_syllabus === undefined ? undefined : rich(value.protected_syllabus),
 		};
 		try {
 			const s = store(req);
 			const current = await s.get(req.params.key);
 			if (!current) return res.status(404).json({ error: 'Stage not found' });
-			if (fields.protected_syllabus !== undefined && !current.is_protected) {
-				return res.status(400).json({ error: 'Only the focus tracks have a protected syllabus' });
-			}
 			await s.update(req.params.key, fields);
 			const all = await s.adminStages();
 			return res.status(200).json(all.find((x) => x.stage_key === req.params.key));
