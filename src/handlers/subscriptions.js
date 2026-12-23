@@ -209,7 +209,7 @@ const cancelIntensiveMentorshipSubscription = async (req, res) => {
     res.json({
       success: true,
       message: stripe_subscription_id 
-        ? `Intensive Mentorship cancelled successfully. You will retain access until ${new Date(current_period_end).toLocaleDateString()}.`
+        ? `Intensive Mentorship cancelled successfully. You will retain access until ${new Date(current_period_end).toLocaleDateString('en-US', { timeZone: 'America/Los_Angeles' })}.`
         : 'Intensive Mentorship cancelled successfully.',
       cancels_at: current_period_end
     });

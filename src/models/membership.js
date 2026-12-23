@@ -317,7 +317,7 @@ class MembershipStore {
 						const opens = addMonth(used.rows[0].switched_at, 12);
 						throw Object.assign(
 							new Error(
-								`You've used your ${SWITCHES_PER_YEAR} course switches for now. The next one opens ${opens.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })}.`
+								`You've used your ${SWITCHES_PER_YEAR} course switches for now. The next one opens ${opens.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'America/Los_Angeles' })}.`
 							),
 							{ status: 409 }
 						);
