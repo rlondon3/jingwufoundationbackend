@@ -158,6 +158,16 @@ class MembershipStore {
 		return !!(await this.current(userId))?.has_access;
 	}
 
+	/**
+	 * Series Pass articles: open to Pass members, and to every signed-in
+	 * member while the Pass isn't open to join (the free period)
+	 */
+	async seriesArticlesOpen(userId) {
+		if (await this.hasAccess(userId)) return true;
+		const s = await this.settings();
+		return !(s.available || s.yearly_available);
+	}
+
 	/** 'yearly' or 'monthly' while the Pass gives access, else null */
 	async planWithAccess(userId) {
 		const row = await this.current(userId);

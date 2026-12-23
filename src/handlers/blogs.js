@@ -497,7 +497,7 @@ const blog_route = (app) => {
 	 */
 	app.get('/members/articles', authenticationToken, async (req, res) => {
 		try {
-			const pass = req.user?.is_admin || (await new MembershipStore(pool).hasAccess(req.user.id));
+			const pass = req.user?.is_admin || (await new MembershipStore(pool).seriesArticlesOpen(req.user.id));
 			const result = await pool.query(
 				`SELECT id, title, slug, excerpt, banner_image, banner_focus, visibility, published_at, created_at,
 				        linked_playlist_id, linked_course_id
@@ -535,7 +535,7 @@ const blog_route = (app) => {
 			const playlist = Number(req.query.playlist) || null;
 			const series = Number(req.query.series) || null;
 			if (!playlist === !series) return res.status(400).json({ error: 'Give a playlist or a series' });
-			const pass = req.user?.is_admin || (await new MembershipStore(pool).hasAccess(req.user.id));
+			const pass = req.user?.is_admin || (await new MembershipStore(pool).seriesArticlesOpen(req.user.id));
 			const result = await pool.query(
 				`SELECT id, title, slug, excerpt, visibility, published_at
 				 FROM blog_posts
@@ -560,7 +560,7 @@ const blog_route = (app) => {
 				return res.status(404).json({ error: 'Article not found' });
 			}
 			if (post.visibility === 'series_pass' && !req.user?.is_admin) {
-				const member = await new MembershipStore(pool).hasAccess(req.user.id);
+				const member = await new MembershipStore(pool).seriesArticlesOpen(req.user.id);
 				if (!member) {
 					return res.status(403).json({
 						error: 'This article is for Series Pass members.',

@@ -79,7 +79,9 @@ const playlists_route = (app) => {
 		try {
 			// A Series Pass unlocks every playlist (no invite needed)
 			const hasPass = !req.user.is_admin && (await new MembershipStore(pool).hasAccess(req.user.id));
-			const data = await store.forStudent(req.user.id, !!req.user.is_admin, hasPass);
+			// Series Pass articles also open during the free period
+			const articlesOpen = hasPass || (!req.user.is_admin && (await new MembershipStore(pool).seriesArticlesOpen(req.user.id)));
+			const data = await store.forStudent(req.user.id, !!req.user.is_admin, hasPass, articlesOpen);
 			data.has_pass = hasPass;
 			const pending = await store.pendingInvites(req.user.id);
 			data.playlists = data.playlists.map((p) => ({ ...p, pending_invites: pending[p.id] || 0 }));

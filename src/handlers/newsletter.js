@@ -712,6 +712,38 @@ const newsletter_route = (app) => {
 	app.get('/admin/newsletter/gift/claims', authenticationToken, requireAdmin, giftClaims);
 	app.get('/admin/newsletter/subscribers', authenticationToken, requireAdmin, listSubscribers);
 	app.put('/admin/newsletter/gift', authenticationToken, requireAdmin, giftSettings);
+	// Signed in: the member's own newsletter setting (Settings page)
+	app.get('/newsletter/me', authenticationToken, async (req, res) => {
+		try {
+			const r = await req.app.locals.pool.query('SELECT newsletter_unsubscribed_at FROM users WHERE id = $1', [req.user.id]);
+			return res.json({ subscribed: !r.rows[0]?.newsletter_unsubscribed_at });
+		} catch (err) {
+			console.error('Newsletter setting:', err.message);
+			return res.status(500).json({ error: 'Could not load your newsletter setting' });
+		}
+	});
+	app.put('/newsletter/me', authenticationToken, async (req, res) => {
+		const subscribed = req.body?.subscribed === true;
+		const pool = req.app.locals.pool;
+		try {
+			const r = await pool.query(
+				`UPDATE users SET newsletter_unsubscribed_at = ${subscribed ? 'NULL' : 'COALESCE(newsletter_unsubscribed_at, CURRENT_TIMESTAMP)'}
+				 WHERE id = $1 RETURNING email`,
+				[req.user.id]
+			);
+			// The same address may also be on the sign-up list
+			if (!subscribed && r.rows[0]) {
+				await pool.query(
+					'UPDATE newsletter_subscribers SET unsubscribed_at = CURRENT_TIMESTAMP WHERE LOWER(email) = LOWER($1) AND unsubscribed_at IS NULL',
+					[r.rows[0].email]
+				);
+			}
+			return res.json({ subscribed });
+		} catch (err) {
+			console.error('Newsletter setting:', err.message);
+			return res.status(500).json({ error: 'Could not change your newsletter setting' });
+		}
+	});
 	app.get('/newsletter/unsubscribe', unsubscribe);
 	app.post('/newsletter/unsubscribe', unsubscribe);
 

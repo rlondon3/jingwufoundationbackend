@@ -3,6 +3,7 @@ const { MembershipStore, KIND, LIVE, paypalMembershipUser } = require('../models
 const { StripeCustomerStore } = require('../models/stripe');
 const { authenticationToken, requireAdmin, optionalAuth } = require('../middleware/auth');
 const { PAYPAL_BASE_URL, getPayPalAccessToken, getPayPalSubscription } = require('../utilis/paypalApi');
+const { sendMail } = require('../utilis/mailer');
 
 /**
  * Series membership: join (Stripe or PayPal), confirm on return, cancel,
@@ -225,6 +226,39 @@ const refreshOverdue = async (pool) => {
  * memberships at Stripe/PayPal right away. Errors are logged, not thrown,
  * so deleting the account still goes ahead.
  */
+/* Where the instructor gets alerts (same inbox as Q&A emails) */
+const NOTIFY_TO = () => process.env.QA_NOTIFY_EMAIL || process.env.NEWSLETTER_REPLY_TO || 'admin@jingwupai.org';
+
+/* A Pass couldn't be stopped for a member who can no longer sign in: email
+   the instructor so it can be cancelled by hand in Stripe or PayPal. */
+const alertCancelFailed = async (pool, userId, row, why, err) => {
+	try {
+		const u = (await pool.query('SELECT name, email FROM users WHERE id = $1', [userId])).rows[0];
+		const provider = row.stripe_subscription_id ? 'Stripe' : 'PayPal';
+		const id = row.stripe_subscription_id || row.paypal_subscription_id;
+		const who = u ? `${u.name} (${u.email}, member #${userId})` : `member #${userId}`;
+		const text = [
+			`The Series Pass for ${who} could not be cancelled automatically when the account was ${why}.`,
+			'',
+			`${provider} subscription: ${id}`,
+			`Error: ${err.message}`,
+			'',
+			`They can no longer sign in to cancel it, so it may keep billing. Please cancel it in ${provider}.`,
+		].join('\n');
+		await sendMail({
+			to: NOTIFY_TO(),
+			subject: `Action needed: cancel a Series Pass in ${provider}`,
+			text,
+			html: `<div style="font-family:sans-serif;font-size:15px;line-height:1.5;max-width:600px">${text
+				.replace(/&/g, '&amp;')
+				.replace(/</g, '&lt;')
+				.replace(/\n/g, '<br>')}</div>`,
+		});
+	} catch (mailErr) {
+		console.error(`Could not send the cancel-failed alert for member ${userId}:`, mailErr.message);
+	}
+};
+
 const cancelMembershipsForDeletedAccount = async (pool, userId) => {
 	const rows = (
 		await pool.query(
@@ -245,9 +279,46 @@ const cancelMembershipsForDeletedAccount = async (pool, userId) => {
 			}
 		} catch (err) {
 			console.error(`Could not cancel membership for deleted account ${userId}:`, err.message);
+			await alertCancelFailed(pool, userId, row, 'deleted', err);
 		}
 	}
 	return rows.length;
+};
+
+/* Stop a Pass renewing; access lasts to the end of the paid period. A
+   given Pass, or one already ending, has nothing to stop. */
+const cancelAtPeriodEnd = async (store, row, reason) => {
+	if (row.stripe_subscription_id) {
+		if (row.cancel_at_period_end) return;
+		await store.recordStripe(
+			await stripe.subscriptions.update(row.stripe_subscription_id, { cancel_at_period_end: true, expand: ['latest_invoice'] })
+		);
+	} else if (row.paypal_subscription_id) {
+		await paypalApi(`/v1/billing/subscriptions/${row.paypal_subscription_id}/cancel`, {
+			method: 'POST',
+			body: { reason },
+		});
+		const sub = await getPayPalSubscription(row.paypal_subscription_id);
+		if (sub) await store.recordPayPal(sub);
+	}
+};
+
+/* Account deactivated: the Pass stops renewing (kept to the end of the paid
+   period). Returns whether one was stopped; errors are logged, not thrown, so
+   deactivation still goes through. */
+const cancelMembershipForDeactivatedAccount = async (pool, userId) => {
+	let row = null;
+	try {
+		const store = new MembershipStore(pool);
+		row = await store.current(userId);
+		if (!row || !LIVE.includes(row.status) || (!row.stripe_subscription_id && !row.paypal_subscription_id)) return false;
+		await cancelAtPeriodEnd(store, row, 'Account deactivated');
+		return true;
+	} catch (err) {
+		console.error(`Could not stop the Series Pass for deactivated account ${userId}:`, err.message);
+		if (row) await alertCancelFailed(pool, userId, row, 'deactivated', err);
+		return false;
+	}
 };
 
 /* ─── Routes ─── */
@@ -351,7 +422,7 @@ const membership_route = (app) => {
 					metadata: meta,
 					subscription_data: { metadata: meta },
 					success_url: `${SITE_URL()}/app/membership/welcome?provider=stripe&session_id={CHECKOUT_SESSION_ID}`,
-					cancel_url: `${SITE_URL()}/app?membership=cancelled`,
+					cancel_url: `${SITE_URL()}/app/series-pass`,
 				});
 				return res.json({ url: session.url });
 			}
@@ -369,7 +440,7 @@ const membership_route = (app) => {
 						shipping_preference: 'NO_SHIPPING',
 						user_action: 'SUBSCRIBE_NOW',
 						return_url: `${SITE_URL()}/app/membership/welcome?provider=paypal`,
-						cancel_url: `${SITE_URL()}/app?membership=cancelled`,
+						cancel_url: `${SITE_URL()}/app/series-pass`,
 					},
 				},
 			});
@@ -417,18 +488,7 @@ const membership_route = (app) => {
 		try {
 			const row = await store.current(req.user.id);
 			if (!row || !LIVE.includes(row.status)) throw new MembershipError('You have no Series Pass to cancel.', 404);
-			if (row.stripe_subscription_id) {
-				await store.recordStripe(
-					await stripe.subscriptions.update(row.stripe_subscription_id, { cancel_at_period_end: true, expand: ['latest_invoice'] })
-				);
-			} else {
-				await paypalApi(`/v1/billing/subscriptions/${row.paypal_subscription_id}/cancel`, {
-					method: 'POST',
-					body: { reason: 'Cancelled by the student' },
-				});
-				const sub = await getPayPalSubscription(row.paypal_subscription_id);
-				if (sub) await store.recordPayPal(sub);
-			}
+			await cancelAtPeriodEnd(store, row, 'Cancelled by the student');
 			return res.json({ membership: summary(await store.current(req.user.id)) });
 		} catch (err) {
 			return fail(res, err, 'cancel the membership');
@@ -518,4 +578,5 @@ module.exports = {
 	handlePayPalMembershipSubscription,
 	refreshOverdue,
 	cancelMembershipsForDeletedAccount,
+	cancelMembershipForDeactivatedAccount,
 };

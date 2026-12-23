@@ -631,7 +631,8 @@ class PlaylistStore {
 	 * everything unlocked. Also returns the featured video's id.
 	 */
 	/** hasPass: a Series Pass unlocks every playlist */
-	async forStudent(userId, isAdmin = false, hasPass = false) {
+	/** articlesOpen: Series Pass articles readable (a Pass, or the free period) */
+	async forStudent(userId, isAdmin = false, hasPass = false, articlesOpen = hasPass) {
 		await this.syncSeries();
 		const playlists = (
 			await this.pool.query(
@@ -720,7 +721,7 @@ class PlaylistStore {
 					.map(({ playlist_id: _p, ...a }) => ({
 						...a,
 						after_video_id: shownBefore.has(a.after_video_id) ? shownBefore.get(a.after_video_id) : a.after_video_id,
-						locked: a.visibility === 'series_pass' && !(isAdmin || hasPass) })),
+						locked: a.visibility === 'series_pass' && !(isAdmin || articlesOpen) })),
 			};
 		});
 		return { playlists: result, featured_video_id: featured };

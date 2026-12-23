@@ -3,7 +3,7 @@ const { handleInviteSignup } = require('./playlists');
 const { UserStore, handleUserErrors, LEARNING_INTERESTS } = require('../models/user');
 const { CourseStore } = require('../models/course');
 const { MembershipStore } = require('../models/membership');
-const { cancelMembershipsForDeletedAccount } = require('./membership');
+const { cancelMembershipsForDeletedAccount, cancelMembershipForDeactivatedAccount } = require('./membership');
 const { generateToken } = require('../middleware/auth');
 const { rateLimit } = require('../utilis/rateLimit');
 const { TermsOfServiceStore } = require('../models/termsOfService');
@@ -716,8 +716,21 @@ const users_route = (app) => {
 				return res.status(404).json({ error: 'User not found' });
 			}
 
+			// A deactivated member can't sign in to cancel: stop the Series Pass
+			// renewing, and the newsletter
+			const passStopped = await cancelMembershipForDeactivatedAccount(pool, userId);
+			await pool.query(
+				'UPDATE users SET newsletter_unsubscribed_at = COALESCE(newsletter_unsubscribed_at, CURRENT_TIMESTAMP) WHERE id = $1',
+				[userId]
+			);
+			await pool.query(
+				'UPDATE newsletter_subscribers SET unsubscribed_at = CURRENT_TIMESTAMP WHERE LOWER(email) = LOWER($1) AND unsubscribed_at IS NULL',
+				[updatedUser.email]
+			);
+
 			return res.status(200).json({
 				message: 'Account deactivated successfully',
+				series_pass_stopped: passStopped,
 				user: {
 					id: updatedUser.id,
 					name: updatedUser.name,
