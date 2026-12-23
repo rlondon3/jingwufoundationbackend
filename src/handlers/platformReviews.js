@@ -67,14 +67,18 @@ const platform_reviews_route = (app) => {
 		try {
 			const rows = (
 				await pool.query(
-					`SELECT r.id, r.rating, r.review_text, r.created_at, u.name, u.username, u.city, u.country
-					 FROM reviews r JOIN users u ON u.id = r.user_id
+					`SELECT r.id, r.rating, r.review_text, COALESCE(r.received_on::timestamp, r.created_at) AS created_at,
+					        COALESCE(u.name, r.author_name) AS name, u.username, u.city, u.country
+					 FROM reviews r LEFT JOIN users u ON u.id = r.user_id
 					 WHERE r.course_id IS NULL AND r.is_published AND COALESCE(r.review_text, '') <> ''
-					 ORDER BY r.created_at DESC LIMIT 100`
+					   AND (r.received_via IS NULL OR r.share_consent)
+					 ORDER BY COALESCE(r.received_on::timestamp, r.created_at) DESC LIMIT 100`
 				)
 			).rows;
 			const count = rows.length;
-			const average = count ? Math.round((rows.reduce((a, r) => a + r.rating, 0) / count) * 10) / 10 : null;
+			// Feedback received directly may have no stars: the average counts only rated ones
+			const rated = rows.filter((r) => r.rating);
+			const average = rated.length ? Math.round((rated.reduce((a, r) => a + r.rating, 0) / rated.length) * 10) / 10 : null;
 			return res.json({
 				count,
 				average,
@@ -143,7 +147,7 @@ const platform_reviews_route = (app) => {
 				await client.query(
 					`INSERT INTO reviews (user_id, course_id, rating, review_text, is_verified, is_published)
 					 VALUES ($1, NULL, $2, $3, true, false)
-					 ON CONFLICT (user_id) WHERE course_id IS NULL
+					 ON CONFLICT (user_id) WHERE course_id IS NULL AND received_via IS NULL
 					 DO UPDATE SET rating = EXCLUDED.rating, review_text = EXCLUDED.review_text, is_published = false,
 					   updated_at = CURRENT_TIMESTAMP
 					 RETURNING id`,
@@ -191,11 +195,12 @@ const platform_reviews_route = (app) => {
 			const reviews = (
 				await pool.query(
 					`SELECT r.id, r.user_id, r.rating, r.review_text AS text, r.is_published, r.created_at, r.updated_at,
-					        u.name, u.username, u.email,
+					        COALESCE(u.name, r.author_name) AS name, u.username, u.email,
+					        r.received_via, r.received_on, r.author_name, r.share_consent,
 					        COALESCE((SELECT json_agg(json_build_object('question', q.question_text, 'text', a.response_text, 'yes', a.response_boolean) ORDER BY q.display_order, q.id)
 					                  FROM platform_review_answers a JOIN platform_review_questions q ON q.id = a.question_id
 					                  WHERE a.review_id = r.id), '[]') AS answers
-					 FROM reviews r JOIN users u ON u.id = r.user_id
+					 FROM reviews r LEFT JOIN users u ON u.id = r.user_id
 					 WHERE r.course_id IS NULL
 					 ORDER BY r.is_published, COALESCE(r.updated_at, r.created_at) DESC`
 				)
@@ -275,12 +280,63 @@ const platform_reviews_route = (app) => {
 
 	/** PUT /admin/platform-reviews/:id { is_published } */
 	app.put('/admin/platform-reviews/:id', ...admin, async (req, res) => {
+		const id = Number(req.params.id);
+		const current = (await pool.query('SELECT received_via, share_consent, is_published FROM reviews WHERE id = $1 AND course_id IS NULL', [id])).rows[0];
+		if (!current) return res.status(404).json({ error: 'Not found' });
+		const consent = typeof req.body?.share_consent === 'boolean' ? req.body.share_consent : current.share_consent;
+		let published = typeof req.body?.is_published === 'boolean' ? req.body.is_published : current.is_published;
+		// Feedback you received directly is only shown if they agreed to it being shared
+		if (current.received_via && !consent) {
+			if (req.body?.is_published === true) return res.status(409).json({ error: "Tick that they agreed to it being shared first." });
+			published = false;
+		}
 		const r = await pool.query(
-			'UPDATE reviews SET is_published = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2 AND course_id IS NULL RETURNING id, is_published',
-			[req.body?.is_published === true, Number(req.params.id)]
+			`UPDATE reviews SET is_published = $1, share_consent = $2, updated_at = CURRENT_TIMESTAMP
+			 WHERE id = $3 RETURNING id, is_published, share_consent`,
+			[published, consent, id]
 		);
-		if (!r.rowCount) return res.status(404).json({ error: 'Not found' });
 		return res.json(r.rows[0]);
+	});
+
+	/**
+	 * POST /admin/platform-reviews/received { text, author_name?, user_id?, rating?, received_via,
+	 * received_on?, share_consent, publish }: feedback someone gave you directly
+	 */
+	const VIA = ['email', 'text', 'in_person', 'phone', 'social', 'other'];
+	app.post('/admin/platform-reviews/received', ...admin, async (req, res) => {
+		try {
+			const b = req.body || {};
+			const text = String(b.text || '').trim();
+			const via = String(b.received_via || '');
+			const rating = b.rating == null || b.rating === '' ? null : Number(b.rating);
+			const userId = b.user_id ? Number(b.user_id) : null;
+			let name = String(b.author_name || '').trim().slice(0, 80);
+			const on = b.received_on ? String(b.received_on) : null;
+			if (text.length < 3 || text.length > 5000) return res.status(400).json({ error: 'Write what they said (3 to 5,000 characters).' });
+			if (!VIA.includes(via)) return res.status(400).json({ error: 'Choose where it came from.' });
+			if (rating !== null && (!Number.isInteger(rating) || rating < 1 || rating > 5)) return res.status(400).json({ error: 'Stars are 1 to 5, or none.' });
+			if (on && (!/^\d{4}-\d{2}-\d{2}$/.test(on) || Number.isNaN(Date.parse(on)) || new Date(on) > new Date())) {
+				return res.status(400).json({ error: 'Choose the date you received it (not in the future).' });
+			}
+			if (userId) {
+				const u = (await pool.query('SELECT id, name FROM users WHERE id = $1', [userId])).rows[0];
+				if (!u) return res.status(400).json({ error: 'That member was not found.' });
+				if (!name) name = u.name || '';
+			}
+			if (!name) return res.status(400).json({ error: 'Add their name, or choose the member.' });
+			const consent = b.share_consent === true;
+			if (b.publish === true && !consent) return res.status(400).json({ error: "Tick that they agreed to it being shared before publishing." });
+			const r = await pool.query(
+				`INSERT INTO reviews (user_id, course_id, rating, review_text, is_published, is_verified,
+				   received_via, received_on, author_name, share_consent, added_by)
+				 VALUES ($1, NULL, $2, $3, $4, false, $5, $6, $7, $8, $9) RETURNING id`,
+				[userId, rating, text, b.publish === true && consent, via, on, name, consent, req.user.id]
+			);
+			return res.status(201).json(r.rows[0]);
+		} catch (err) {
+			console.error('Add received feedback failed:', err.message);
+			return res.status(500).json({ error: 'Could not add it.' });
+		}
 	});
 
 	/** DELETE /admin/platform-reviews/:id */
