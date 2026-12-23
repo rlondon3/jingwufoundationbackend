@@ -3,6 +3,7 @@ const bcrypt = require('bcryptjs');
 const { rateLimit, clientIp } = require('../utilis/rateLimit');
 const { sendMail, isConfigured } = require('../utilis/mailer');
 const { escapeHtml } = require('../utilis/newsletterTemplate');
+const { forgetSignInCheck } = require('../middleware/auth');
 
 /**
  * Forgot password: a one-time link sent to the account's email, good for an
@@ -89,6 +90,8 @@ const password_reset_links_route = (app) => {
 			const hash = bcrypt.hashSync(password + `${process.env.PEPPER}`, parseInt(`${process.env.SALT_ROUNDS}`));
 			await pool.query('UPDATE users SET password = $1, updated_at = NOW() WHERE id = $2', [hash, row.user_id]);
 			await pool.query('UPDATE password_reset_tokens SET used_at = NOW() WHERE user_id = $1 AND used_at IS NULL', [row.user_id]);
+			// Older sign-ins (on any device) stop working now
+			forgetSignInCheck(row.user_id);
 			return res.json({ message: 'Your password is changed. You can sign in now.' });
 		} catch (err) {
 			console.error('Reset password failed:', err.message);

@@ -41,6 +41,12 @@ class CouponStore {
 				SELECT code, percent_off, amount_off, currency 
 				FROM coupons 
 				WHERE (redeem_by IS NULL OR redeem_by > NOW())
+				  -- Only general codes for the dashboard: never one-use codes or
+				  -- the thank-you codes issued to individual readers
+				  AND (max_redemptions IS NULL OR max_redemptions > 1)
+				  AND NOT EXISTS (
+				    SELECT 1 FROM publication_feedback_requests r WHERE r.coupon_code = coupons.code
+				  )
 				ORDER BY created_at DESC
 				LIMIT 1
 			`;

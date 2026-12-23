@@ -34,8 +34,10 @@ const frontendUrl = () => process.env.FRONTEND_URL || 'https://jingwupai.org';
 
 // Public URL of this API, used for unsubscribe links. A scheduled send has
 // no request to read it from
-const apiUrl = (req) =>
-	process.env.API_PUBLIC_URL || (req ? `${req.protocol}://${req.get('host')}` : 'https://api.jingwupai.org');
+// Never built from the request's Host header (a client can set that)
+const apiUrl = () =>
+	process.env.API_PUBLIC_URL ||
+	(process.env.NODE_ENV === 'production' ? 'https://api.jingwupai.org' : `http://localhost:${process.env.PORT || 3000}`);
 
 // Members are identified by user id; shop buyers (no account) by email
 const tokenSubject = (recipient) =>

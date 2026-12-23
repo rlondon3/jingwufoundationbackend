@@ -26,6 +26,7 @@ const classes_route = require('./handlers/classes');
 const cloudinary_routes = require('./handlers/cloudinary');
 const password_reset_route = require('./handlers/passwordReset');
 const { password_reset_links_route } = require('./handlers/passwordResetLinks');
+const { upload_signing_route } = require('./handlers/uploadSigning');
 const terms_route = require('./handlers/termsOfService');
 const blog_route = require('./handlers/blogs');
 const media_route = require('./handlers/media');
@@ -159,6 +160,67 @@ app.use('/paypal/webhook', express.raw({ type: 'application/json' }));
 app.use(express.urlencoded({ extended: false, limit: '30mb' }));
 app.use(express.json({ limit: '30mb' }));
 
+// Internal errors (database, code) never reach the browser: they're logged and
+// replaced with a plain message. Friendly messages written for people pass.
+const INTERNAL_ERROR = new RegExp(
+	[
+		"^(Can't|Could not|Cannot|Failed to) [^:]+: (Error|error|TypeError|ReferenceError)\\b",
+		'\\b(error|Error): (relation|column|syntax|duplicate key|null value|insert or update|update or delete|invalid input|connect|timeout|there is no)',
+		'\\b(ECONNREFUSED|ETIMEDOUT|ENOTFOUND)\\b',
+		'violates [a-z ]*constraint',
+		'Cannot read propert',
+		'is not (a function|defined)',
+	].join('|')
+);
+app.use((req, res, next) => {
+	const json = res.json.bind(res);
+	res.json = (body) => {
+		if (body && typeof body === 'object' && !Array.isArray(body)) {
+			for (const key of ['error', 'details', 'message']) {
+				if (typeof body[key] === 'string' && INTERNAL_ERROR.test(body[key])) {
+					console.error(`Hidden internal error (${req.method} ${req.path}):`, body[key]);
+					body = { ...body };
+					if (key === 'error') body.error = res.statusCode >= 500 ? 'Something went wrong. Please try again.' : 'That request could not be completed.';
+					else delete body[key];
+				}
+			}
+		}
+		return json(body);
+	};
+	next();
+});
+
+// Checkout return addresses sent by the browser must be on this site, so a
+// crafted request can't make Stripe or PayPal send a buyer somewhere else
+const SITE_ORIGINS = new Set(
+	['https://jingwupai.org', 'https://www.jingwupai.org', process.env.FRONTEND_URL]
+		.concat(process.env.NODE_ENV === 'production' ? [] : ['http://localhost:5173', 'http://127.0.0.1:5173', 'http://localhost:3000'])
+		.filter(Boolean)
+		.map((u) => {
+			try {
+				return new URL(u).origin;
+			} catch {
+				return null;
+			}
+		})
+		.filter(Boolean)
+);
+app.use((req, res, next) => {
+	if (req.method !== 'POST' || !req.body || typeof req.body !== 'object' || Buffer.isBuffer(req.body)) return next();
+	for (const key of ['success_url', 'cancel_url', 'return_url', 'successUrl', 'cancelUrl', 'returnUrl']) {
+		const value = req.body[key];
+		if (value === undefined || value === null || value === '') continue;
+		let origin = null;
+		try {
+			origin = new URL(String(value)).origin;
+		} catch {}
+		if (!origin || !SITE_ORIGINS.has(origin)) {
+			return res.status(400).json({ error: 'Return address must be on jingwupai.org' });
+		}
+	}
+	return next();
+});
+
 // Main route
 app.get('/', function (_req, res) {
 	res.json({
@@ -190,6 +252,7 @@ classes_route(app);
 cloudinary_routes(app);
 password_reset_route(app);
 password_reset_links_route(app);
+upload_signing_route(app);
 terms_route(app);
 blog_route(app);
 media_route(app);

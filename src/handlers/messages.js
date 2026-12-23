@@ -80,6 +80,10 @@ const getUserConversations = async (req, res) => {
 const getOrCreateConversation = async (req, res) => {
 	try {
 		const { user1_id, user2_id } = req.body;
+		// Only conversations you're in (the admin can open any)
+		if (!req.user.is_admin && Number(user1_id) !== req.user.id && Number(user2_id) !== req.user.id) {
+			return res.status(403).json({ error: 'You can only start your own conversations' });
+		}
 
 		// Validate conversation data
 		const { error } = validateConversation({ user1_id, user2_id });

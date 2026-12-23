@@ -120,6 +120,12 @@ const createReview = async (req, res) => {
 			is_verified: req.body.is_verified,
 			is_published: req.body.is_published,
 		};
+		// Members can't mark their own review verified, or publish one that
+		// needs approval (platform reviews); course reviews publish as before
+		if (!req.user.is_admin) {
+			reviewData.is_verified = false;
+			reviewData.is_published = reviewData.course_id ? undefined : false;
+		}
 
 		// Validate review data
 		const { error } = validateReview(reviewData);

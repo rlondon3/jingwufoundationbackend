@@ -5,6 +5,7 @@ const { CourseStore } = require('../models/course');
 const { MembershipStore } = require('../models/membership');
 const { cancelMembershipsForDeletedAccount } = require('./membership');
 const { generateToken } = require('../middleware/auth');
+const { rateLimit } = require('../utilis/rateLimit');
 const { TermsOfServiceStore } = require('../models/termsOfService');
 
 /**
@@ -1000,7 +1001,7 @@ const users_route = (app) => {
 	// Define routes
 	app.post('/verify/users', authenticationToken, index);
 	app.post('/verify/user/:id', authenticationToken, show);
-	app.post('/create/user', create);
+	app.post('/create/user', rateLimit({ windowMs: 60 * 60 * 1000, max: 10 }), create);
 	app.put('/user/:id', authenticateUserId, update);
 	app.put('/user/:id/learning-interest', authenticateUserId, setLearningInterest);
 	app.get('/admin/learning-interests', authenticationToken, requireAdmin, learningInterestCounts);
@@ -1037,7 +1038,7 @@ const users_route = (app) => {
 		}
 	});
 	app.delete('/user/:id', authenticateUserId, deleteUser);
-	app.post('/user/authenticate', authenticate);
+	app.post('/user/authenticate', rateLimit({ windowMs: 15 * 60 * 1000, max: 20 }), authenticate);
 
 	// Additional routes for new functionality
 	app.get('/user/:id/profile', authenticationToken, getUserProfile);

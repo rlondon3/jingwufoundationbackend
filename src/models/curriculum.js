@@ -21,7 +21,7 @@ const PUBLIC = `st.stage_key, st.title, st.subtitle, st.description,
  */
 const accessToken = (stage) =>
 	crypto
-		.createHmac('sha256', process.env.TOKEN_SECRET || 'curriculum')
+		.createHmac('sha256', process.env.TOKEN_SECRET)
 		.update(`curriculum:${stage.stage_key}:${stage.code_hash}`)
 		.digest('base64url');
 

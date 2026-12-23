@@ -6,10 +6,50 @@ const jwt = require('jsonwebtoken');
  */
 
 /**
+ * A valid signature isn't enough: the account must still be active, an admin
+ * token must still belong to an admin, and the token must be newer than the
+ * last password change (users.tokens_valid_after, set by a trigger). Looked up
+ * at most every 30 seconds per user. Returns an error message, or null.
+ */
+const LIVE_MS = 30 * 1000;
+const liveCache = new Map();
+const liveProblem = async (req, decoded) => {
+	const pool = req.app?.locals?.pool;
+	const id = decoded?.user?.id;
+	if (!pool || !id) return null;
+	let entry = liveCache.get(id);
+	if (!entry || Date.now() - entry.at > LIVE_MS) {
+		try {
+			const row = (
+				await pool.query('SELECT is_active, is_admin, tokens_valid_after FROM users WHERE id = $1', [id])
+			).rows[0];
+			entry = { at: Date.now(), row: row || null };
+			liveCache.set(id, entry);
+			if (liveCache.size > 5000) liveCache.clear();
+		} catch (error) {
+			// Database trouble shouldn't sign everyone out; the signature still checks
+			console.error('Sign-in check failed:', error.message);
+			return null;
+		}
+	}
+	const row = entry.row;
+	if (!row) return 'Account not found';
+	if (row.is_active === false) return 'Account has been deactivated';
+	if (row.tokens_valid_after && Math.floor(new Date(row.tokens_valid_after).getTime() / 1000) > (decoded.iat || 0)) {
+		return 'Your login has expired. Please sign in again.';
+	}
+	// Admin rights come from the account as it is now, not from the token
+	decoded.user.is_admin = Boolean(decoded.user.is_admin && row.is_admin);
+	return null;
+};
+/** After a password change or deactivation, check the account again right away */
+const forgetSignInCheck = (userId) => liveCache.delete(userId);
+
+/**
  * Middleware to authenticate JWT token and attach user to request
  * Usage: app.get('/protected-route', authenticationToken, handler)
  */
-const authenticationToken = (req, res, next) => {
+const authenticationToken = async (req, res, next) => {
 	try {
 		const authHead = req.headers.authorization;
 
@@ -24,6 +64,8 @@ const authenticationToken = (req, res, next) => {
 		}
 
 		const decoded = jwt.verify(token, process.env.TOKEN_SECRET);
+		const problem = await liveProblem(req, decoded);
+		if (problem) return res.status(401).json({ error: problem });
 
 		// Attach user to request object for use in route handlers
 		req.user = decoded.user;
@@ -37,7 +79,7 @@ const authenticationToken = (req, res, next) => {
  * Middleware to authenticate user and verify they can only access their own data
  * Usage: app.get('/api/users/:id', authenticateUserId, handler)
  */
-const authenticateUserId = (req, res, next) => {
+const authenticateUserId = async (req, res, next) => {
 	try {
 		const authHead = req.headers.authorization;
 
@@ -52,6 +94,8 @@ const authenticateUserId = (req, res, next) => {
 		}
 
 		const decoded = jwt.verify(token, process.env.TOKEN_SECRET);
+		const problem = await liveProblem(req, decoded);
+		if (problem) return res.status(401).json({ error: problem });
 		const tokenUserId = decoded.user.id;
 		const requestedUserId = parseInt(req.params.userId || req.params.id);
 
@@ -133,7 +177,7 @@ const verifyToken = (token) => {
  * Optional middleware for routes that work with or without authentication
  * Sets req.user if token is present and valid, but doesn't block if not
  */
-const optionalAuth = (req, res, next) => {
+const optionalAuth = async (req, res, next) => {
 	try {
 		const authHead = req.headers.authorization;
 
@@ -141,7 +185,8 @@ const optionalAuth = (req, res, next) => {
 			const token = authHead.split(' ')[1];
 			if (token) {
 				const decoded = jwt.verify(token, process.env.TOKEN_SECRET);
-				req.user = decoded.user;
+				// A cancelled sign-in is treated as signed out
+				if (!(await liveProblem(req, decoded))) req.user = decoded.user;
 			}
 		}
 
@@ -160,4 +205,5 @@ module.exports = {
 	generateToken,
 	verifyToken,
 	optionalAuth,
+	forgetSignInCheck,
 };

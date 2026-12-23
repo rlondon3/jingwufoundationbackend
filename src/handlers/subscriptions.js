@@ -238,6 +238,27 @@ const activateIntensiveMentorshipSubscription = async (req, res) => {
       return res.status(404).json({ error: 'Checkout session or subscription not found' });
     }
 
+    // Only a paid checkout, by this member (their id on it, or their email)
+    if (checkoutSession.status !== 'complete' || !['paid', 'no_payment_required'].includes(checkoutSession.payment_status)) {
+      return res.status(402).json({ error: 'This checkout has not been paid' });
+    }
+    const me = (await req.app.locals.pool.query('SELECT email FROM users WHERE id = $1', [userId])).rows[0];
+    const meta = checkoutSession.metadata || {};
+    const buyerEmail = String(checkoutSession.customer_details?.email || checkoutSession.customer_email || '').toLowerCase();
+    const isMine =
+      [meta.user_id, meta.userId, checkoutSession.client_reference_id].map(String).includes(String(userId)) ||
+      (!!buyerEmail && buyerEmail === String(me?.email || '').toLowerCase());
+    if (!isMine) {
+      return res.status(403).json({ error: 'This checkout belongs to a different account' });
+    }
+    const subId = typeof checkoutSession.subscription === 'string' ? checkoutSession.subscription : checkoutSession.subscription.id;
+    const taken = await req.app.locals.pool.query(
+      'SELECT 1 FROM subscriptions WHERE stripe_subscription_id = $1 AND user_id <> $2', [subId, userId]
+    );
+    if (taken.rows.length) {
+      return res.status(409).json({ error: 'This subscription is already linked to another account' });
+    }
+
     // Get the actual subscription details
     const subscription = await stripe.subscriptions.retrieve(checkoutSession.subscription);
     if (!subscription) {
