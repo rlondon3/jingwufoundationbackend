@@ -137,7 +137,8 @@ const users_route = (app) => {
 			avatar: req.body.avatar || '',
 			username: req.body.username,
 			password: req.body.password,
-			is_admin: req.body.is_admin || false,
+			// Never from the request: anyone can sign up
+			is_admin: false,
 			city: req.body.city,
 			country: req.body.country,
 			martial_art: req.body.martial_art || '',
@@ -244,7 +245,10 @@ const users_route = (app) => {
 				avatar: req.body.avatar,
 				username: req.body.username,
 				password: req.body.password,
-				is_admin: req.body.is_admin,
+				// Only an admin can change who is an admin; otherwise it stays as it is
+				// (a member saving their profile never sends it, and must not be able to)
+				is_admin:
+					req.user?.is_admin && typeof req.body.is_admin === 'boolean' ? req.body.is_admin : currentUser.is_admin === true,
 				city: req.body.city,
 				country: req.body.country,
 				martial_art: req.body.martial_art,
