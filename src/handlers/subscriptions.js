@@ -28,28 +28,22 @@ const getUserSubscriptions = async (req, res) => {
         s.metadata
       FROM subscriptions s
       LEFT JOIN stripe_subscriptions ss ON s.stripe_subscription_id = ss.subscription_id
-      LEFT JOIN bookings b ON (
-        -- For intensive_mentorship, require a corresponding booking
-        (s.subscription_type = 'intensive_mentorship' AND b.appointment_type = 'intensive_mentorship' AND b.user_id = s.user_id AND b.status = 'confirmed')
-        OR
-        -- For ai_sifu, no booking required
-        (s.subscription_type = 'ai_sifu')
-      )
-      WHERE s.user_id = $1 
+      WHERE s.user_id = $1
       AND s.status IN ('active', 'past_due')
+      -- Only mentorship is listed here (AI Sifu is switched off; the Series
+      -- Pass has its own card)
+      AND s.subscription_type = 'intensive_mentorship'
+      -- A status left at 'active' after the period ended doesn't count
+      AND (s.current_period_end IS NULL OR s.current_period_end > NOW())
       AND (
-        -- Include Stripe subscriptions that are active
         (s.stripe_subscription_id IS NOT NULL AND ss.status IN ('active', 'past_due'))
-        OR 
-        -- Include PayPal subscriptions (no need for stripe_subscriptions check)
-        (s.paypal_subscription_id IS NOT NULL)
+        OR s.paypal_subscription_id IS NOT NULL
       )
-      AND (
-        -- For intensive_mentorship, must have a booking
-        (s.subscription_type = 'intensive_mentorship' AND b.id IS NOT NULL)
-        OR
-        -- For ai_sifu, no booking required
-        (s.subscription_type = 'ai_sifu')
+      -- Counts only with a confirmed booking (EXISTS, so several bookings
+      -- don't repeat the subscription)
+      AND EXISTS (
+        SELECT 1 FROM bookings b
+        WHERE b.user_id = s.user_id AND b.appointment_type = 'intensive_mentorship' AND b.status = 'confirmed'
       )
       ORDER BY s.created_at DESC
     `;
