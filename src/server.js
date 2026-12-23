@@ -175,7 +175,7 @@ stripeRoute(app);
 paypalRoute(app);
 ordersRoute(app);
 messagesRoute(app);
-messageEventsRoute(app);
+// messageEventsRoute(app): live-update stream switched off (it had no sign-in check); Messages checks for new messages instead
 news_route(app);
 newsletter_route(app);
 shop_purchases_route(app);
