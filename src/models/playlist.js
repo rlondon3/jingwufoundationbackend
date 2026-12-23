@@ -55,6 +55,8 @@ const videoSchema = Joi.object({
 	/* A link shown with the video, e.g. to its article */
 	link_url: Joi.string().trim().uri({ scheme: ['http', 'https'] }).max(2000).allow('', null),
 	link_label: Joi.string().trim().max(80).allow('', null),
+	/* Hidden from students until this time (null: shown now) */
+	publish_at: Joi.date().allow(null),
 });
 
 /** Frames the admin can pick a thumbnail from: the first seconds (title card), then through the video */
@@ -243,11 +245,11 @@ class PlaylistStore {
 		await this.notASeriesPlaylist(playlistId);
 		const src = await videoSource(data);
 		const res = await this.pool.query(
-			`INSERT INTO playlist_videos (playlist_id, title, description, source, youtube_id, video_url, private_id, private_format, duration, link_url, link_label, position)
-			 SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, COALESCE(MAX(position) + 1, 0)
+			`INSERT INTO playlist_videos (playlist_id, title, description, source, youtube_id, video_url, private_id, private_format, duration, link_url, link_label, publish_at, position)
+			 SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, COALESCE(MAX(position) + 1, 0)
 			 FROM playlist_videos WHERE playlist_id = $1
 			 RETURNING *`,
-			[playlistId, v.title, v.description || null, src.source, src.youtube_id, src.video_url, src.private_id, src.private_format, src.duration, v.link_url || null, v.link_label || null]
+			[playlistId, v.title, v.description || null, src.source, src.youtube_id, src.video_url, src.private_id, src.private_format, src.duration, v.link_url || null, v.link_label || null, v.publish_at || null]
 		).catch(async (err) => {
 			await destroyCopies([src.private_id]);
 			if (err.code === '23503') throw new PlaylistError('Playlist not found', 404);
@@ -312,6 +314,7 @@ class PlaylistStore {
 				   playlist_id = COALESCE($13::int, playlist_id),
 				   link_url = CASE WHEN $14::boolean THEN $15 ELSE link_url END,
 				   link_label = CASE WHEN $16::boolean THEN $17 ELSE link_label END,
+				   publish_at = CASE WHEN $18::boolean THEN $19::timestamptz ELSE publish_at END,
 				   updated_at = NOW()
 				 WHERE id = $1 RETURNING *`,
 				[
@@ -332,6 +335,8 @@ class PlaylistStore {
 					v.link_url || null,
 					v.link_label !== undefined,
 					v.link_label || null,
+					v.publish_at !== undefined,
+					v.publish_at || null,
 				]
 			)
 			.catch(async (err) => {
@@ -546,9 +551,10 @@ class PlaylistStore {
 			   SELECT COALESCE(playlist_videos_seen_at, created_at::timestamptz, NOW()) AS at FROM users WHERE id = $1
 			 ), fresh AS (
 			   SELECT v.id, v.title, p.id AS playlist_id, p.title AS playlist_title,
-			          GREATEST(v.created_at, COALESCE(p.published_at, v.created_at)) AS uploaded_at
+			          GREATEST(COALESCE(v.publish_at, v.created_at), COALESCE(p.published_at, v.created_at)) AS uploaded_at
 			   FROM playlist_videos v JOIN playlists p ON p.id = v.playlist_id, seen
-			   WHERE p.status = 'published' AND GREATEST(v.created_at, COALESCE(p.published_at, v.created_at)) > seen.at
+			   WHERE p.status = 'published' AND (v.publish_at IS NULL OR v.publish_at <= NOW())
+			     AND GREATEST(COALESCE(v.publish_at, v.created_at), COALESCE(p.published_at, v.created_at)) > seen.at
 			 )
 			 SELECT *, COUNT(*) OVER ()::int AS total FROM fresh ORDER BY uploaded_at DESC, id DESC LIMIT $2`,
 			[userId, limit]
@@ -565,7 +571,7 @@ class PlaylistStore {
 	async youtubeStillId(videoId) {
 		const res = await this.pool.query(
 			`SELECT v.youtube_id FROM playlist_videos v JOIN playlists p ON p.id = v.playlist_id
-			 WHERE v.id = $1 AND v.source = 'youtube' AND p.status = 'published'`,
+			 WHERE v.id = $1 AND v.source = 'youtube' AND p.status = 'published' AND (v.publish_at IS NULL OR v.publish_at <= NOW())`,
 			[videoId]
 		);
 		return res.rows[0]?.youtube_id ?? null;
@@ -643,13 +649,24 @@ class PlaylistStore {
 		).rows;
 		if (!playlists.length) return { playlists: [], featured_video_id: null };
 
-		const videos = (
+		const allVideos = (
 			await this.pool.query(
-				`SELECT id, playlist_id, title, description, source, youtube_id, private_id, private_format, thumb_offset, is_featured, link_url, link_label, created_at
+				`SELECT id, playlist_id, title, description, source, youtube_id, private_id, private_format, thumb_offset, is_featured, link_url, link_label,
+				        COALESCE(publish_at, created_at) AS created_at, (publish_at IS NOT NULL AND publish_at > NOW()) AS scheduled
 				 FROM playlist_videos WHERE playlist_id = ANY($1) ORDER BY playlist_id, position, id`,
 				[playlists.map((p) => p.id)]
 			)
 		).rows;
+		// A video scheduled for later isn't shown yet; an article placed after
+		// it shows after the video before it
+		const videos = allVideos.filter((v) => !v.scheduled);
+		const shownBefore = new Map();
+		let last = { playlist: null, id: null };
+		for (const v of allVideos) {
+			if (v.playlist_id !== last.playlist) last = { playlist: v.playlist_id, id: null };
+			if (v.scheduled) shownBefore.set(v.id, last.id);
+			else last.id = v.id;
+		}
 
 		// Articles placed in these playlists (published ones), each after a video or at the start
 		const articles = (
@@ -700,7 +717,10 @@ class PlaylistStore {
 				videos: list,
 				articles: articles
 					.filter((a) => a.playlist_id === p.id)
-					.map(({ playlist_id: _p, ...a }) => ({ ...a, locked: a.visibility === 'series_pass' && !(isAdmin || hasPass) })),
+					.map(({ playlist_id: _p, ...a }) => ({
+						...a,
+						after_video_id: shownBefore.has(a.after_video_id) ? shownBefore.get(a.after_video_id) : a.after_video_id,
+						locked: a.visibility === 'series_pass' && !(isAdmin || hasPass) })),
 			};
 		});
 		return { playlists: result, featured_video_id: featured };

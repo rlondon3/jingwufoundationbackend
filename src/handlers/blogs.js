@@ -398,6 +398,37 @@ const blog_route = (app) => {
 	};
 
 	/**
+	 * Publish a draft at a set time (the scheduler publishes it):
+	 * PUT /admin/blog/post/:id/schedule { at }   DELETE to cancel
+	 */
+	const schedule = async (req, res) => {
+		const id = parseInt(req.params.id);
+		if (!Number.isInteger(id)) return res.status(400).json({ error: 'Invalid post id' });
+		try {
+			const pool = req.app.locals.pool;
+			if (req.method === 'DELETE') {
+				const r = await pool.query('UPDATE blog_posts SET scheduled_at = NULL WHERE id = $1 RETURNING id', [id]);
+				return r.rowCount ? res.status(200).json({ scheduled_at: null }) : res.status(404).json({ error: 'Blog post not found' });
+			}
+			const at = new Date(req.body?.at);
+			if (Number.isNaN(at.getTime())) return res.status(400).json({ error: 'Choose a date and time' });
+			if (at.getTime() < Date.now() + 60000) return res.status(400).json({ error: 'Choose a time at least a minute from now' });
+			const r = await pool.query(
+				"UPDATE blog_posts SET scheduled_at = $2 WHERE id = $1 AND status = 'draft' RETURNING scheduled_at",
+				[id, at]
+			);
+			if (r.rowCount) return res.status(200).json(r.rows[0]);
+			const exists = await pool.query('SELECT 1 FROM blog_posts WHERE id = $1', [id]);
+			return exists.rowCount
+				? res.status(400).json({ error: 'This article is already published' })
+				: res.status(404).json({ error: 'Blog post not found' });
+		} catch (error) {
+			console.error('Schedule blog post error:', error);
+			return res.status(500).json({ error: 'Failed to schedule the article' });
+		}
+	};
+
+	/**
 	 * Where an old article address now lives: GET /blog/redirect/:slug
 	 */
 	const getRedirect = async (req, res) => {
@@ -443,6 +474,8 @@ const blog_route = (app) => {
 	app.post('/admin/blog/post', authenticationToken, requireAdmin, create);
 	app.put('/admin/blog/post/:id', authenticationToken, requireAdmin, update);
 	app.put('/admin/blog/post/:id/status', authenticationToken, requireAdmin, setStatus);
+	app.put('/admin/blog/post/:id/schedule', authenticationToken, requireAdmin, schedule);
+	app.delete('/admin/blog/post/:id/schedule', authenticationToken, requireAdmin, schedule);
 	app.delete(
 		'/admin/blog/post/:id',
 		authenticationToken,

@@ -39,9 +39,84 @@ const linkify = (escaped) =>
 		`<a href="$1" style="color:${COLORS.button};text-decoration:underline;">$1</a>`
 	);
 
+// Bodies written in the text editor are HTML; older ones are plain text
+const isHtmlBody = (body = '') => /<(p|h[1-6]|ul|ol|div|blockquote|table|br)\b/i.test(body);
+
+const P_STYLE = `margin:0 0 18px;font-family:${FONT};font-size:17px;line-height:1.65;color:${COLORS.text};`;
+const EMAIL_STYLES = {
+	p: P_STYLE,
+	h2: `margin:28px 0 12px;font-family:${FONT};font-size:22px;line-height:1.3;color:${COLORS.heading};`,
+	h3: `margin:24px 0 10px;font-family:${FONT};font-size:19px;line-height:1.3;color:${COLORS.heading};`,
+	h4: `margin:20px 0 8px;font-family:${FONT};font-size:17px;line-height:1.3;color:${COLORS.heading};`,
+	ul: `margin:0 0 18px;padding-left:24px;font-family:${FONT};font-size:17px;line-height:1.65;color:${COLORS.text};`,
+	ol: `margin:0 0 18px;padding-left:24px;font-family:${FONT};font-size:17px;line-height:1.65;color:${COLORS.text};`,
+	li: 'margin:0 0 6px;',
+	blockquote: `margin:0 0 18px;padding:4px 0 4px 16px;border-left:3px solid ${COLORS.accent};font-style:italic;color:${COLORS.text};`,
+	hr: `border:0;border-top:1px solid ${COLORS.rule};margin:24px 0;`,
+	a: `color:${COLORS.button};text-decoration:underline;`,
+	table: `border-collapse:collapse;margin:0 0 18px;font-family:${FONT};font-size:15px;color:${COLORS.text};`,
+	th: `border:1px solid ${COLORS.rule};padding:6px 10px;text-align:left;background:${COLORS.page};`,
+	td: `border:1px solid ${COLORS.rule};padding:6px 10px;`,
+	pre: `margin:0 0 18px;padding:12px;background:${COLORS.page};font-size:14px;white-space:pre-wrap;`,
+};
+
+/** A video embed can't play in email: link to it instead */
+const watchUrl = (src = '') => {
+	const yt = /youtube(?:-nocookie)?\.com\/embed\/([\w-]{6,})/.exec(src);
+	if (yt) return `https://www.youtube.com/watch?v=${yt[1]}`;
+	const vimeo = /player\.vimeo\.com\/video\/(\d+)/.exec(src);
+	return vimeo ? `https://vimeo.com/${vimeo[1]}` : src;
+};
+
+// The editor's HTML (cleaned when saved) with each element styled inline for email clients
+const richBodyToHtml = (body) => {
+	const sanitizeHtml = require('sanitize-html');
+	const { cleanRichText } = require('./richText');
+	const styled = (tagName, attribs) => ({ tagName, attribs: { ...attribs, style: EMAIL_STYLES[tagName] } });
+	const withVideoLinks = cleanRichText(body).replace(
+		/<iframe[^>]*src="([^"]+)"[^>]*>\s*<\/iframe>/gi,
+		(_m, src) => `<p><a href="${watchUrl(src)}">Watch the video</a></p>`
+	);
+	return sanitizeHtml(withVideoLinks, {
+		allowedTags: [...Object.keys(EMAIL_STYLES), 'br', 'strong', 'b', 'em', 'i', 'u', 's', 'code', 'thead', 'tbody', 'tfoot', 'tr', 'caption'],
+		allowedAttributes: { '*': ['style'], a: ['href', 'target', 'rel', 'style'], ol: ['start', 'style'], th: ['colspan', 'rowspan', 'style'], td: ['colspan', 'rowspan', 'style'] },
+		allowedSchemes: ['http', 'https', 'mailto', 'tel'],
+		transformTags: {
+			...Object.fromEntries(Object.keys(EMAIL_STYLES).map((t) => [t, styled])),
+		},
+	});
+};
+
+// The plain-text version of an editor body
+const richBodyToText = (body) => {
+	const sanitizeHtml = require('sanitize-html');
+	const { cleanRichText } = require('./richText');
+	return sanitizeHtml(
+		cleanRichText(body)
+			.replace(/<iframe[^>]*src="([^"]+)"[^>]*>\s*<\/iframe>/gi, (_m, src) => `<p>Watch the video: ${watchUrl(src)}</p>`)
+			.replace(/<a [^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi, (m, href, text) => (text.trim() === href ? href : `${text} (${href})`))
+			.replace(/<li[^>]*>/gi, '- ')
+			.replace(/<br\s*\/?>/gi, '\n')
+			.replace(/<\/(p|h[1-6]|li|blockquote|tr|pre)>/gi, '\n')
+			.replace(/<\/(ul|ol|table)>|<hr[^>]*>/gi, '\n'),
+		{ allowedTags: [], allowedAttributes: {} }
+	)
+		.replace(/&nbsp;/g, ' ')
+		.replace(/&amp;/g, '&')
+		.replace(/&lt;/g, '<')
+		.replace(/&gt;/g, '>')
+		.replace(/&quot;/g, '"')
+		.replace(/&#39;/g, "'")
+		.replace(/[ \t]+\n/g, '\n')
+		.replace(/\n{3,}/g, '\n\n')
+		.trim();
+};
+
 // Blank lines separate paragraphs; single newlines become line breaks
 const bodyToHtml = (body = '') =>
-	body
+	isHtmlBody(body)
+		? richBodyToHtml(body)
+		: body
 		.replace(/\r\n/g, '\n')
 		.split(/\n\s*\n/)
 		.map((p) => p.trim())
@@ -56,6 +131,8 @@ const bodyToHtml = (body = '') =>
 
 const formatDate = (d) =>
 	new Date(d || Date.now()).toLocaleDateString('en-US', {
+		// The school's day, not the server's (UTC): an evening send is still that day
+		timeZone: 'America/Los_Angeles',
 		year: 'numeric',
 		month: 'long',
 		day: 'numeric',
@@ -162,7 +239,7 @@ const renderNewsletter = (article, { unsubscribeUrl, isMember = true }) => {
 		'',
 		article.description,
 		'',
-		(article.body || '').trim(),
+		isHtmlBody(article.body || '') ? richBodyToText(article.body) : (article.body || '').trim(),
 		'',
 		`— ${article.author_name}`,
 		'',
@@ -175,4 +252,4 @@ const renderNewsletter = (article, { unsubscribeUrl, isMember = true }) => {
 	return { subject: article.title, html, text };
 };
 
-module.exports = { renderNewsletter, escapeHtml, COLORS, FONT, SANS, LOGO_URL };
+module.exports = { renderNewsletter, isHtmlBody, escapeHtml, COLORS, FONT, SANS, LOGO_URL };

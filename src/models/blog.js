@@ -173,6 +173,8 @@ class BlogStore {
 				UPDATE blog_posts SET
 					status = $1::varchar,
 					published_at = CASE WHEN $1::varchar = 'published' THEN COALESCE(published_at, CURRENT_TIMESTAMP) ELSE published_at END,
+					-- Published by hand: a scheduled time no longer applies
+					scheduled_at = CASE WHEN $1::varchar = 'published' THEN NULL ELSE scheduled_at END,
 					updated_at = CURRENT_TIMESTAMP
 				WHERE id = $2
 				RETURNING id, status, published_at, slug
@@ -343,8 +345,9 @@ class BlogStore {
 					banner_image = $5,
 					slug = $6,
 					meta_description = $7,
-					status = $8,
+					status = $8::varchar,
 					published_at = $9,
+					scheduled_at = CASE WHEN $8::varchar = 'published' THEN NULL ELSE scheduled_at END,
 					banner_focus = COALESCE($10, banner_focus),
 					visibility = COALESCE($12, visibility),
 					-- The link changes only when the editor sends it (null = no link)

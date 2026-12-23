@@ -32,9 +32,10 @@ const SEND_DELAY_MS = parseInt(process.env.NEWSLETTER_SEND_DELAY_MS || '400');
 
 const frontendUrl = () => process.env.FRONTEND_URL || 'https://jingwupai.org';
 
-// Public URL of this API, used for unsubscribe links
+// Public URL of this API, used for unsubscribe links. A scheduled send has
+// no request to read it from
 const apiUrl = (req) =>
-	process.env.API_PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
+	process.env.API_PUBLIC_URL || (req ? `${req.protocol}://${req.get('host')}` : 'https://api.jingwupai.org');
 
 // Members are identified by user id; shop buyers (no account) by email
 const tokenSubject = (recipient) =>
@@ -187,49 +188,47 @@ const sendTest = async (req, res) => {
 };
 
 /**
- * Email the article to every subscribed member. Runs in the background;
- * an article can only ever be sent once.
- * POST /admin/news/:id/newsletter/send
+ * Email a published article to every subscriber, once. The send is claimed
+ * atomically, so a double click or the scheduler can't send it twice.
+ * Resolves with the recipient count as soon as sending starts (`started`);
+ * `done` resolves when every email has gone. Throws a NewsletterError when
+ * the article can't be sent.
  */
-const sendToAll = async (req, res) => {
-	const pool = req.app.locals.pool;
-	const id = parseInt(req.params.id);
+class NewsletterError extends Error {
+	constructor(message, status = 400) {
+		super(message);
+		this.status = status;
+	}
+}
 
+const startNewsletter = async (pool, id, req = null) => {
+	if (!isConfigured()) throw new NewsletterError('Email is not configured on the server', 503);
+
+	const claim = await pool.query(
+		`UPDATE news SET newsletter_sent_at = CURRENT_TIMESTAMP, scheduled_at = NULL, scheduled_email = FALSE
+		 WHERE id = $1 AND status = 'published' AND newsletter_sent_at IS NULL
+		 RETURNING id`,
+		[id]
+	);
+	if (claim.rows.length === 0) {
+		const existing = await pool.query('SELECT status, newsletter_sent_at FROM news WHERE id = $1', [id]);
+		if (existing.rows.length === 0) throw new NewsletterError('News article not found', 404);
+		if (existing.rows[0].newsletter_sent_at) throw new NewsletterError('This article was already sent as a newsletter', 409);
+		throw new NewsletterError('Only published articles can be sent');
+	}
+
+	let recipients;
+	let article;
 	try {
-		if (!isConfigured()) {
-			return res.status(503).json({ error: 'Email is not configured on the server' });
-		}
+		article = await withWorkingThumbnail(await new NewsStore(pool).show(id));
+		recipients = await getRecipients(pool);
+	} catch (error) {
+		// Release the claim so it can be sent again
+		await pool.query('UPDATE news SET newsletter_sent_at = NULL WHERE id = $1', [id]).catch(() => {});
+		throw error;
+	}
 
-		// Claim the send atomically so a double click can't send twice
-		const claim = await pool.query(
-			`UPDATE news SET newsletter_sent_at = CURRENT_TIMESTAMP
-			 WHERE id = $1 AND status = 'published' AND newsletter_sent_at IS NULL
-			 RETURNING id`,
-			[id]
-		);
-		if (claim.rows.length === 0) {
-			const existing = await pool.query(
-				'SELECT status, newsletter_sent_at FROM news WHERE id = $1',
-				[id]
-			);
-			if (existing.rows.length === 0) {
-				return res.status(404).json({ error: 'News article not found' });
-			}
-			if (existing.rows[0].newsletter_sent_at) {
-				return res.status(409).json({ error: 'This article was already sent as a newsletter' });
-			}
-			return res.status(400).json({ error: 'Only published articles can be sent' });
-		}
-
-		const store = new NewsStore(pool);
-		const article = await withWorkingThumbnail(await store.show(id));
-		const recipients = await getRecipients(pool);
-
-		res.status(202).json({
-			message: `Sending to ${recipients.length} subscribers`,
-			recipient_count: recipients.length,
-		});
-
+	const done = (async () => {
 		let sent = 0;
 		const failures = [];
 		for (const recipient of recipients) {
@@ -243,7 +242,6 @@ const sendToAll = async (req, res) => {
 			}
 			await new Promise((r) => setTimeout(r, SEND_DELAY_MS));
 		}
-
 		// If nothing went out (e.g. SES still in sandbox), allow a retry
 		await pool.query(
 			sent > 0
@@ -251,18 +249,29 @@ const sendToAll = async (req, res) => {
 				: 'UPDATE news SET newsletter_sent_at = NULL, newsletter_recipient_count = $1 WHERE id = $2',
 			[sent, id]
 		);
-		console.log(
-			`Newsletter ${id} finished: ${sent} sent, ${failures.length} failed`
-		);
+		console.log(`Newsletter ${id} finished: ${sent} sent, ${failures.length} failed`);
+		return sent;
+	})().catch((error) => {
+		console.error(`Newsletter ${id} send error:`, error);
+		return 0;
+	});
+
+	return { recipient_count: recipients.length, done };
+};
+
+/**
+ * Email the article to every subscribed member. Runs in the background;
+ * an article can only ever be sent once.
+ * POST /admin/news/:id/newsletter/send
+ */
+const sendToAll = async (req, res) => {
+	try {
+		const { recipient_count } = await startNewsletter(req.app.locals.pool, parseInt(req.params.id), req);
+		return res.status(202).json({ message: `Sending to ${recipient_count} subscribers`, recipient_count });
 	} catch (error) {
+		if (error instanceof NewsletterError) return res.status(error.status).json({ error: error.message });
 		console.error('Newsletter send error:', error);
-		if (!res.headersSent) {
-			// Release the claim so the admin can retry
-			await pool
-				.query('UPDATE news SET newsletter_sent_at = NULL WHERE id = $1', [id])
-				.catch(() => {});
-			return res.status(500).json({ error: 'Failed to send newsletter' });
-		}
+		return res.status(500).json({ error: 'Failed to send newsletter' });
 	}
 };
 
@@ -711,3 +720,5 @@ const newsletter_route = (app) => {
 };
 
 module.exports = newsletter_route;
+module.exports.startNewsletter = startNewsletter;
+module.exports.NewsletterError = NewsletterError;
