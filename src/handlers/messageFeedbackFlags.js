@@ -1,6 +1,7 @@
 const { authenticationToken, requireAdmin } = require('../middleware/auth');
 const { MembershipStore } = require('../models/membership');
 const { qaStatus } = require('./membershipQa');
+const { restrictIfRepeated } = require('../utilis/instructorMessaging');
 
 /**
  * Admin flags a member's message as a request for personal feedback. The
@@ -52,7 +53,9 @@ const message_feedback_flags_route = (app) => {
 				 WHERE id = $1 RETURNING ${FLAG_FIELDS}`,
 				[message.id, req.user.id, flagCase, plan, status.eligible ? status.next_on : null]
 			);
-			return res.json(r.rows[0]);
+			// The second flag in 30 days turns this member's direct messaging off
+			const restricted = await restrictIfRepeated(pool, message.sender_id);
+			return res.json({ ...r.rows[0], messaging_restricted: restricted || undefined });
 		} catch (err) {
 			console.error('Feedback flag failed:', err.message);
 			return res.status(500).json({ error: 'Could not flag the message' });

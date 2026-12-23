@@ -189,7 +189,9 @@ const membership_qa_route = (app) => {
 						userId,
 						admin.id,
 						`Series Pass Q&A (${key})\n\n${notes.replace('[Series Pass monthly Q&A]\n', '')}`,
-						fromMessage?.id || null
+						fromMessage?.id || null,
+						null,
+						'qa'
 					);
 					broadcastNewMessage(admin.id, { conversationId: message.conversation_id, message });
 				} catch (err) {

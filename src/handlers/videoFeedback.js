@@ -224,7 +224,10 @@ const video_feedback_route = (app) => {
 				const message = await new MessageStore(pool).sendMessage(
 					req.user.id,
 					row.user_id,
-					`Your video review is ready. Watch it on your dashboard: ${SITE_URL()}/app#video-feedback${text ? `\n\n${text}` : ''}`
+					`Your video review is ready. Watch it on your dashboard: ${SITE_URL()}/app#video-feedback${text ? `\n\n${text}` : ''}`,
+					null,
+					null,
+					'automated'
 				);
 				broadcastNewMessage(row.user_id, { conversationId: message.conversation_id, message });
 			} catch (err) {

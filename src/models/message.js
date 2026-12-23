@@ -169,7 +169,7 @@ class MessageStore {
 	/**
 	 * Send new message
 	 */
-	async sendMessage(senderId, recipientId, text, replyToId = null, attachment = null) {
+	async sendMessage(senderId, recipientId, text, replyToId = null, attachment = null, source = null) {
 		try {
 			// Get or create conversation
 			const conversationId = await this.getOrCreateConversation(
@@ -180,11 +180,11 @@ class MessageStore {
 			// Insert message
 			const sql = `
         INSERT INTO messages (conversation_id, sender_id, text, message_status, sent_at, reply_to_id,
-          attachment_id, attachment_kind, attachment_format, attachment_name, attachment_bytes)
+          attachment_id, attachment_kind, attachment_format, attachment_name, attachment_bytes, source)
         VALUES ($1, $2, $3, 'sent', CURRENT_TIMESTAMP,
           -- only a message from this same conversation can be replied to
           (SELECT id FROM messages WHERE id = $4 AND conversation_id = $1),
-          $5, $6, $7, $8, $9)
+          $5, $6, $7, $8, $9, $10)
         RETURNING *
       `;
 
@@ -199,6 +199,7 @@ class MessageStore {
 				a.format || null,
 				a.name || null,
 				a.bytes || null,
+				source,
 			]);
 			const message = res.rows[0];
 			if (message.reply_to_id) {

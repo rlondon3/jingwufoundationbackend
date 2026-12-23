@@ -16,6 +16,7 @@ const stripReads = (rows, viewer) =>
 const hideReads = (rows, viewer) => withAttachmentUrls(stripReads(rows, viewer));
 
 const { AttachmentError, signedAttachmentUpload, verifyAttachment, destroyAttachment, withAttachmentUrls } = require('../utilis/messageAttachments');
+const { isAdmin, directStatus } = require('../utilis/instructorMessaging');
 const { notifyNewMessage } = require('../utilis/messageEmails');
 const {
 	authenticationToken,
@@ -202,7 +203,22 @@ const sendMessage = async (req, res) => {
 		messageData.text = String(messageData.text || '').trim();
 		if (!messageData.text && !attachment) return res.status(400).json({ error: 'Write a message or attach a file.' });
 
-		const store = new MessageStore(req.app.locals.pool);
+		// Members write to the instructor only as a reply (see utilis/instructorMessaging.js)
+		const pool = req.app.locals.pool;
+		if (!req.user.is_admin && (await isAdmin(pool, Number(messageData.recipient_id)))) {
+			const direct = await directStatus(pool, req.user.id, Number(messageData.recipient_id));
+			if (!direct.allowed) {
+				if (attachment) destroyAttachment(attachment.id, attachment.kind).catch(() => {});
+				return res.status(403).json({
+					error: direct.restricted
+						? 'Direct messaging is not available on this account. Use Support for help with the site, your account or billing, and feedback for questions about practice.'
+						: 'Messages here are for help. Use Support for the site, your account or billing, and feedback for questions about practice.',
+					code: direct.restricted ? 'messaging_restricted' : 'use_topics',
+				});
+			}
+		}
+
+		const store = new MessageStore(pool);
 		const message = await store.sendMessage(
 			messageData.sender_id,
 			messageData.recipient_id,

@@ -43,6 +43,7 @@ const { publication_feedback_route } = require('./handlers/publicationFeedback')
 const { people_route } = require('./handlers/people');
 const { curriculum_route } = require('./handlers/curriculum');
 const { message_feedback_flags_route } = require('./handlers/messageFeedbackFlags');
+const { messaging_topics_route } = require('./handlers/messagingTopics');
 const { syllabi_route } = require('./handlers/syllabi');
 const { startScheduledPublishing } = require('./utilis/scheduledPublishing');
 const subscriptions_route = require('./handlers/subscriptions');
@@ -269,6 +270,7 @@ publication_feedback_route(app);
 people_route(app);
 curriculum_route(app);
 message_feedback_flags_route(app);
+messaging_topics_route(app);
 syllabi_route(app);
 // Articles, news and newsletters set to go out at a chosen time
 startScheduledPublishing(app.locals.pool);

@@ -504,9 +504,15 @@ const blog_route = (app) => {
 				 FROM blog_posts
 				 WHERE status = 'published' AND visibility = ANY($1)
 				 ORDER BY COALESCE(published_at, created_at) DESC`,
-				[pass ? ['signed_in', 'series_pass'] : ['signed_in']]
+				// ?all=1: the in-app Articles library, every article: public and
+				// members-only open, Series Pass ones listed and marked locked
+				// for members without the Pass
+				req.query.all ? [['public', 'signed_in', 'series_pass']] : [pass ? ['signed_in', 'series_pass'] : ['signed_in']]
 			);
-			return res.status(200).json({ articles: result.rows, has_pass: !!pass });
+			const articles = req.query.all
+				? result.rows.map((a) => ({ ...a, locked: a.visibility === 'series_pass' && !pass }))
+				: result.rows;
+			return res.status(200).json({ articles, has_pass: !!pass });
 		} catch (error) {
 			console.error('Members articles error:', error);
 			return res.status(500).json({ error: 'Failed to retrieve the articles' });

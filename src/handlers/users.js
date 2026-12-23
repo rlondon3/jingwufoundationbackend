@@ -806,7 +806,10 @@ const users_route = (app) => {
 				await messageStore.sendMessage(
 					req.user.id, // Admin who enrolled them
 					parseInt(userId),
-					`Great news! An administrator has enrolled you in the course "${course.title}". You now have full access to all course materials and can start learning immediately. Welcome to the course!`
+					`Great news! An administrator has enrolled you in the course "${course.title}". You now have full access to all course materials and can start learning immediately. Welcome to the course!`,
+					null,
+					null,
+					'automated'
 				);
 			} catch (messageError) {
 				console.warn('Failed to send enrollment notification:', messageError.message);

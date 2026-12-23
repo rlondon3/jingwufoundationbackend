@@ -161,7 +161,10 @@ The Jing Wu Method Team${orderRef}
 				const message = await messageStore.sendMessage(
 					adminId,
 					userId,
-					responseMessage
+					responseMessage,
+					null,
+					null,
+					'automated'
 				);
 
 				// Update booking status from 'scheduled' to 'completed'
