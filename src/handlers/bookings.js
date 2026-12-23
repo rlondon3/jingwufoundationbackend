@@ -9,6 +9,7 @@ const {
 	authenticationToken,
 	authenticateUserId,
 	requireAdmin,
+	optionalAuth,
 } = require('../middleware/auth');
 
 /**
@@ -145,6 +146,10 @@ const getBookingsByEmail = async (req, res) => {
 		}
 
 		const store = new BookingsStore(req.app.locals.pool);
+		// Only your own bookings (the admin sees anyone's)
+		if (!req.user?.is_admin && String(req.user?.email || '').toLowerCase() !== String(email).toLowerCase()) {
+			return res.status(403).json({ error: 'You can only see your own bookings' });
+		}
 		const bookings = await store.getBookingsByEmail(email);
 
 		return res.status(200).json(bookings);
@@ -176,12 +181,28 @@ const getBookingsForCalendar = async (req, res) => {
 		}
 
 		const store = new BookingsStore(req.app.locals.pool);
-		const bookings = await store.getBookingsByDateRange(start, end);
+		const rows = await store.getBookingsByDateRange(start, end);
+		// Everyone sees when slots are taken; names, emails, phones and notes are
+		// only for the admin, and for the person who booked
+		const bookings = req.user?.is_admin
+			? rows
+			: rows.map((b) =>
+					req.user && b.user_id === req.user.id
+						? b
+						: {
+								id: b.id,
+								appointment_type: b.appointment_type,
+								start_time: b.start_time,
+								end_time: b.end_time,
+								status: b.status,
+								full_name: 'Booked',
+						  }
+			  );
 
 		return res.status(200).json({
 			start_date: start,
 			end_date: end,
-			bookings: bookings,
+			bookings,
 		});
 	} catch (error) {
 		console.error('Get bookings for calendar error:', error);
@@ -536,9 +557,9 @@ const bookings_route = (app) => {
 	// Public routes (no authentication required)
 	app.post('/bookings', createBooking);
 	app.post('/bookings/check-free-class', checkFreeClassExists);
-	app.get('/bookings/calendar', getBookingsForCalendar);
+	app.get('/bookings/calendar', optionalAuth, getBookingsForCalendar);
 	app.get('/bookings/availability/:date', getAvailableTimeSlots);
-	app.get('/bookings/email/:email', getBookingsByEmail);
+	app.get('/bookings/email/:email', authenticationToken, getBookingsByEmail);
 	app.get('/bookings/:guid', getBookingByGuid);
 
 	// User routes (authentication required)
@@ -548,29 +569,15 @@ const bookings_route = (app) => {
 	// Booking management routes (optional authentication - public or user-owned)
 	app.put(
 		'/bookings/:id',
-		(req, res, next) => {
-			// Try to authenticate but don't require it
-			const authHeader = req.headers.authorization;
-			if (authHeader && authHeader.startsWith('Bearer ')) {
-				authenticationToken(req, res, next);
-			} else {
-				next();
-			}
-		},
+		// Signed in only: your own booking, or the admin
+		authenticationToken,
 		updateBooking
 	);
 
 	app.put(
 		'/bookings/:id/cancel',
-		(req, res, next) => {
-			// Try to authenticate but don't require it
-			const authHeader = req.headers.authorization;
-			if (authHeader && authHeader.startsWith('Bearer ')) {
-				authenticationToken(req, res, next);
-			} else {
-				next();
-			}
-		},
+		// Signed in only: your own booking, or the admin
+		authenticationToken,
 		cancelBooking
 	);
 

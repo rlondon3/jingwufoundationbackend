@@ -6,6 +6,30 @@ const { MembershipStore } = require('../models/membership');
 const { cancelMembershipsForDeletedAccount } = require('./membership');
 const { generateToken } = require('../middleware/auth');
 const { TermsOfServiceStore } = require('../models/termsOfService');
+
+/**
+ * Delete a member's old profile photo from Cloudinary, but only a real
+ * uploaded avatar: on our Cloudinary account, in the avatars/ folder, and not
+ * used by anyone else. Members can set their photo to any address, so without
+ * these checks changing it could delete a site image or someone else's photo.
+ */
+const removeOwnAvatar = async (pool, avatarUrl, userId) => {
+	const { deleteImageDirect, extractPublicIdFromUrl } = require('./cloudinary');
+	const cloud = process.env.CLOUDINARY_CLOUD_NAME;
+	let url;
+	try {
+		url = new URL(String(avatarUrl));
+	} catch {
+		return;
+	}
+	if (url.hostname !== 'res.cloudinary.com' || !cloud || url.pathname.split('/')[1] !== cloud) return;
+	if (!/^\/[^/]+\/image\/upload\//.test(url.pathname)) return;
+	const publicId = extractPublicIdFromUrl(url.origin + url.pathname);
+	if (!publicId || !/^avatars\/[^/]+$/.test(publicId)) return;
+	const shared = await pool.query('SELECT 1 FROM users WHERE avatar = $1 AND id <> $2 LIMIT 1', [avatarUrl, userId]);
+	if (shared.rows.length) return;
+	await deleteImageDirect(publicId);
+};
 const { auditInfo } = require('./termsOfService');
 const { sendPlatformWelcome } = require('../utilis/platformWelcome');
 
@@ -269,11 +293,7 @@ const users_route = (app) => {
 			// Clean up old Cloudinary avatar if it changed
 			if (currentUser.avatar && user.avatar && currentUser.avatar !== user.avatar) {
 				try {
-					const { deleteImageDirect, extractPublicIdFromUrl } = require('./cloudinary');
-					const publicId = extractPublicIdFromUrl(currentUser.avatar);
-					if (publicId) {
-						await deleteImageDirect(publicId);
-					}
+					await removeOwnAvatar(req.app.locals.pool, currentUser.avatar, currentUser.id);
 				} catch (imageError) {
 					console.warn('Failed to delete old Cloudinary avatar:', imageError.message);
 					// Don't fail the operation if image cleanup fails
@@ -319,11 +339,7 @@ const users_route = (app) => {
 			// Clean up Cloudinary avatar if it exists
 			if (userToDelete.avatar) {
 				try {
-					const { deleteImageDirect, extractPublicIdFromUrl } = require('./cloudinary');
-					const publicId = extractPublicIdFromUrl(userToDelete.avatar);
-					if (publicId) {
-						await deleteImageDirect(publicId);
-					}
+					await removeOwnAvatar(req.app.locals.pool, userToDelete.avatar, userToDelete.id);
 				} catch (imageError) {
 					console.warn('Failed to delete Cloudinary avatar:', imageError.message);
 					// Don't fail the operation if image cleanup fails
@@ -477,6 +493,12 @@ const users_route = (app) => {
 	const getAllEnrollments = async (req, res) => {
 		try {
 			const enrollments = await store.getAllEnrollments();
+			// Members' pages use this for who's in which course; emails and sign-in times are for the admin only
+			if (!req.user?.is_admin) {
+				return res
+					.status(200)
+					.json(enrollments.map(({ email, last_login, ...e }) => e));
+			}
 			return res.status(200).json(enrollments);
 		} catch (error) {
 			console.error('Get all enrollments error:', error);

@@ -700,7 +700,7 @@ function handleUserErrors(user) {
 	const userSchema = Joi.object({
 		name: Joi.string().required(),
 		email: Joi.string().email().required(),
-		avatar: Joi.string().uri().allow(''),
+		avatar: Joi.string().uri({ scheme: ['https', 'http'] }).max(1000).allow(''),
 		username: Joi.string().required(),
 		password: Joi.string()
 			.optional()

@@ -148,6 +148,14 @@ const createReview = async (req, res) => {
 	}
 };
 
+// Members can change only their own rows; the admin can change any
+const ownedOrAdmin = async (pool, table, id, user) => {
+	const row = (await pool.query(`SELECT user_id, is_published FROM ${table} WHERE id = $1`, [id]).catch(() => ({ rows: [] }))).rows[0];
+	if (!row) return { ok: false, status: 404 };
+	if (!user?.is_admin && row.user_id !== user?.id) return { ok: false, status: 404 };
+	return { ok: true, row };
+};
+
 /**
  * Update existing review
  * PUT /reviews/:id
@@ -171,6 +179,11 @@ const updateReview = async (req, res) => {
 			return res.status(400).json({ error: error.details[0].message });
 		}
 
+		const own = await ownedOrAdmin(req.app.locals.pool, 'reviews', reviewId, req.user);
+		if (!own.ok) return res.status(404).json({ error: 'Review not found' });
+		// Only the admin publishes or unpublishes
+		if (!req.user.is_admin) reviewData.is_published = own.row.is_published;
+
 		const store = new ReviewStore(req.app.locals.pool);
 		const review = await store.updateReview(reviewData, reviewId);
 
@@ -192,6 +205,8 @@ const updateReview = async (req, res) => {
 const deleteReview = async (req, res) => {
 	try {
 		const reviewId = parseInt(req.params.id);
+		const own = await ownedOrAdmin(req.app.locals.pool, 'reviews', reviewId, req.user);
+		if (!own.ok) return res.status(404).json({ error: 'Review not found' });
 		const store = new ReviewStore(req.app.locals.pool);
 		const review = await store.deleteReview(reviewId);
 
@@ -287,6 +302,10 @@ const createCourseRequest = async (req, res) => {
 const deleteCourseRequest = async (req, res) => {
 	try {
 		const requestId = parseInt(req.params.id);
+		const owner = (await req.app.locals.pool.query('SELECT user_id FROM course_requests WHERE id = $1', [requestId])).rows[0];
+		if (!owner || (!req.user.is_admin && owner.user_id !== req.user.id)) {
+			return res.status(404).json({ error: 'Course request not found' });
+		}
 		const store = new ReviewStore(req.app.locals.pool);
 		const request = await store.deleteCourseRequest(requestId);
 

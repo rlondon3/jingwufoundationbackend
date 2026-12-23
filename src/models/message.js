@@ -230,7 +230,10 @@ class MessageStore {
         WHERE id = $1 
         AND sender_id != $2
         AND message_status = 'sent'
-        RETURNING *
+        AND conversation_id IN (
+          SELECT id FROM conversations WHERE user1_id = $2 OR user2_id = $2
+        )
+        RETURNING id, conversation_id, message_status, read_at
       `;
 
 			const res = await this.pool.query(sql, [messageId, userId]);
