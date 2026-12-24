@@ -41,22 +41,37 @@ const coursePreviews_route = (app) => {
 		}
 	};
 
+	/**
+	 * A preview of a course that isn't published is only an ad: students
+	 * can't buy it yet, so it has no button (blank call to action).
+	 */
+	const buttonText = async (courseId, cta) => {
+		const r = await pool.query('SELECT is_published FROM courses WHERE id = $1', [courseId]);
+		if (!r.rows[0]) return { error: 'That course no longer exists' };
+		if (!r.rows[0].is_published) return { cta: '' };
+		const text = typeof cta === 'string' ? cta.trim() : '';
+		if (!text) return { error: 'Add the button text (the course is published)' };
+		return { cta: text };
+	};
+
 	const create = async (req, res) => {
 		try {
 			const { course_id, name, description, cta, coupon, url, is_active } = req.body;
 
 			// Validate required fields
-			if (!course_id || !name || !cta || !url) {
+			if (!course_id || !name || !url) {
 				return res.status(400).json({ 
-					error: 'Missing required fields: course_id, name, cta, url' 
+					error: 'Missing required fields: course_id, name, url' 
 				});
 			}
+			const button = await buttonText(course_id, cta);
+			if (button.error) return res.status(400).json({ error: button.error });
 
 			const preview = await store.create({
 				course_id,
 				name,
 				description,
-				cta,
+				cta: button.cta,
 				coupon,
 				url,
 				is_active
@@ -73,12 +88,14 @@ const coursePreviews_route = (app) => {
 		try {
 			const { id } = req.params;
 			const { course_id, name, description, cta, coupon, url, is_active } = req.body;
+			const button = await buttonText(course_id, cta);
+			if (button.error) return res.status(400).json({ error: button.error });
 
 			const preview = await store.update(id, {
 				course_id,
 				name,
 				description,
-				cta,
+				cta: button.cta,
 				coupon,
 				url,
 				is_active
