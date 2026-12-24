@@ -13,6 +13,7 @@ const {
 } = require('../middleware/auth');
 const { UserStore } = require('../models/user');
 const { MembershipStore } = require('../models/membership');
+const { syncSharedArticle } = require('../utilis/sharedArticles');
 const {
 	prepareLessonVideoLater,
 	prepareAllLessonVideos,
@@ -697,6 +698,10 @@ const courses_route = (app) => {
 				parseInt(req.params.id)
 			);
 			prepareLessonVideoLater(req.app.locals.pool, parseInt(req.params.id));
+			// A Series Pass article made from this lesson gets its new text
+			await syncSharedArticle(req.app.locals.pool, parseInt(req.params.id)).catch((err) =>
+				console.error('Shared article sync failed:', err.message)
+			);
 
 			// Clean up old Cloudinary content if it changed
 			if (

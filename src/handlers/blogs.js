@@ -1,6 +1,13 @@
 require('dotenv').config();
 const { BlogStore, handleBlogErrors } = require('../models/blog');
 const { MembershipStore } = require('../models/membership');
+const {
+	SharedArticleError,
+	SHARED_PER_COURSE,
+	lessonArticleHtml,
+	sourceLesson,
+	lessonOptions,
+} = require('../utilis/sharedArticles');
 
 /**
  * Blog route handler - manages all blog-related endpoints
@@ -27,6 +34,36 @@ const blog_route = (app) => {
 			if (!r.rowCount) return 'That Series no longer exists';
 		}
 		return null;
+	};
+
+	/**
+	 * An article made from a course's article lesson: its text is the
+	 * lesson's and it's for Series Pass members. `requested` is the
+	 * source_lesson_id sent (undefined: keep the current one, null: unlink).
+	 * Returns the lesson id to store (undefined: unchanged).
+	 */
+	const applySourceLesson = async (post, requested, postId = null) => {
+		let lessonId = requested;
+		if (lessonId === undefined && postId) {
+			lessonId = (await pool.query('SELECT source_lesson_id FROM blog_posts WHERE id = $1', [postId])).rows[0]?.source_lesson_id ?? null;
+			if (!lessonId) return undefined;
+		}
+		if (!lessonId) return requested === null ? null : undefined;
+		const lesson = await sourceLesson(pool, Number(lessonId), postId);
+		post.content = lessonArticleHtml(lesson.content_text);
+		post.visibility = 'series_pass';
+		return lesson.id;
+	};
+
+	/** The course an article was shared from, for its link back */
+	const fromCourse = async (post) => {
+		if (!post.source_lesson_id) return null;
+		const r = await pool.query(
+			`SELECT c.id, c.title FROM lessons l JOIN modules m ON m.id = l.module_id JOIN courses c ON c.id = m.course_id
+			 WHERE l.id = $1`,
+			[post.source_lesson_id]
+		);
+		return r.rows[0] || null;
 	};
 
 	/** { kind, id, title } of what an article is linked to, or null */
@@ -136,6 +173,8 @@ const blog_route = (app) => {
 				media: req.body.media || [],
 			};
 
+			const sourceId = await applySourceLesson(post, req.body.source_lesson_id);
+
 			// Validate blog post data
 			const { error } = handleBlogErrors(post);
 			if (error) {
@@ -145,11 +184,19 @@ const blog_route = (app) => {
 			if (linkError) return res.status(400).json({ error: linkError });
 
 			const newPost = await store.create(post);
+			if (sourceId) {
+				await pool.query('UPDATE blog_posts SET source_lesson_id = $2 WHERE id = $1', [newPost.id, sourceId]);
+				newPost.source_lesson_id = sourceId;
+			}
 			return res.status(201).json({
 				message: 'Blog post created successfully',
 				post: newPost,
 			});
 		} catch (error) {
+			if (error instanceof SharedArticleError) return res.status(400).json({ error: error.message });
+			if (error.code === '23505' || /blog_posts_source_lesson_unique/.test(error.message)) {
+				return res.status(409).json({ error: 'That lesson is already shared as another article' });
+			}
 			console.error('Create blog post error:', error);
 			return res.status(500).json({ error: 'Failed to create blog post' });
 		}
@@ -180,6 +227,8 @@ const blog_route = (app) => {
 				media: req.body.media,
 			};
 
+			const sourceId = await applySourceLesson(post, req.body.source_lesson_id, postId);
+
 			// Validate blog post data
 			const { error } = handleBlogErrors(post);
 			if (error) {
@@ -192,12 +241,20 @@ const blog_route = (app) => {
 			if (!updatedPost) {
 				return res.status(404).json({ error: 'Blog post not found' });
 			}
+			if (sourceId !== undefined) {
+				// Unlinked (null): the article keeps the lesson's last text
+				await pool.query('UPDATE blog_posts SET source_lesson_id = $2 WHERE id = $1', [postId, sourceId]);
+			}
 
 			return res.status(200).json({
 				message: 'Blog post updated successfully',
 				post: updatedPost,
 			});
 		} catch (error) {
+			if (error instanceof SharedArticleError) return res.status(400).json({ error: error.message });
+			if (error.code === '23505' || /blog_posts_source_lesson_unique/.test(error.message)) {
+				return res.status(409).json({ error: 'That lesson is already shared as another article' });
+			}
 			console.error('Update blog post error:', error);
 			return res.status(500).json({ error: 'Failed to update blog post' });
 		}
@@ -469,6 +526,33 @@ const blog_route = (app) => {
 		}
 	});
 
+	// Course article lessons an article can be made from (two per course)
+	app.get('/admin/blog/lesson-options', authenticationToken, requireAdmin, async (req, res) => {
+		try {
+			return res.status(200).json({ per_course: SHARED_PER_COURSE, lessons: await lessonOptions(pool) });
+		} catch (error) {
+			console.error('Lesson options error:', error);
+			return res.status(500).json({ error: 'Failed to load the course articles' });
+		}
+	});
+	// One lesson's text, as the article will show it
+	app.get('/admin/blog/lesson-options/:id', authenticationToken, requireAdmin, async (req, res) => {
+		try {
+			const r = await pool.query(
+				`SELECT l.id, l.title, l.content_text, c.id AS course_id, c.title AS course_title
+				 FROM lessons l JOIN modules m ON m.id = l.module_id JOIN courses c ON c.id = m.course_id
+				 WHERE l.id = $1 AND l.lesson_type = 'article'`,
+				[parseInt(req.params.id)]
+			);
+			const l = r.rows[0];
+			if (!l) return res.status(404).json({ error: 'That lesson no longer exists' });
+			const { content_text, ...rest } = l;
+			return res.status(200).json({ ...rest, content: lessonArticleHtml(content_text) });
+		} catch (error) {
+			console.error('Lesson text error:', error);
+			return res.status(500).json({ error: 'Failed to load the lesson' });
+		}
+	});
 	app.get('/admin/blog/posts', authenticationToken, requireAdmin, index);
 	app.get('/admin/blog/post/:id', authenticationToken, requireAdmin, show);
 	app.post('/admin/blog/post', authenticationToken, requireAdmin, create);
@@ -572,7 +656,7 @@ const blog_route = (app) => {
 					});
 				}
 			}
-			return res.status(200).json({ ...post, linked: await linkOf(post) });
+			return res.status(200).json({ ...post, linked: await linkOf(post), from_course: await fromCourse(post) });
 		} catch (error) {
 			console.error('Members article error:', error);
 			return res.status(500).json({ error: 'Failed to retrieve the article' });
