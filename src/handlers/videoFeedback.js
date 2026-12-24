@@ -150,7 +150,7 @@ const video_feedback_route = (app) => {
 			// Tell the instructor (SES); replies go to the member
 			if (isConfigured()) {
 				const member = (await pool.query('SELECT name, email FROM users WHERE id = $1', [userId])).rows[0];
-				const link_ = `${SITE_URL()}/app/admin#video-feedback`;
+				const link_ = `${SITE_URL()}/app/admin/feedback#video-feedback`;
 				const text = [
 					`${member.name} sent a practice video for review.`,
 					link ? `YouTube: ${link}` : `Uploaded video (${Math.round(info.duration)} s)`,
