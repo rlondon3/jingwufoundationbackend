@@ -1,4 +1,5 @@
 const { CoursePreviewStore } = require('../models/coursePreview');
+const { cleanRichText, isEmptyRichText } = require('../utilis/richText');
 const { authenticationToken, requireAdmin } = require('../middleware/auth');
 
 const coursePreviews_route = (app) => {
@@ -45,6 +46,9 @@ const coursePreviews_route = (app) => {
 	 * A preview of a course that isn't published is only an ad: students
 	 * can't buy it yet, so it has no button (blank call to action).
 	 */
+	/** Written in the text editor: cleaned HTML, or null when empty */
+	const cleanDescription = (d) => (d && !isEmptyRichText(d) ? cleanRichText(d) : null);
+
 	const buttonText = async (courseId, cta) => {
 		const r = await pool.query('SELECT is_published FROM courses WHERE id = $1', [courseId]);
 		if (!r.rows[0]) return { error: 'That course no longer exists' };
@@ -70,7 +74,7 @@ const coursePreviews_route = (app) => {
 			const preview = await store.create({
 				course_id,
 				name,
-				description,
+				description: cleanDescription(description),
 				cta: button.cta,
 				coupon,
 				url,
@@ -94,7 +98,7 @@ const coursePreviews_route = (app) => {
 			const preview = await store.update(id, {
 				course_id,
 				name,
-				description,
+				description: cleanDescription(description),
 				cta: button.cta,
 				coupon,
 				url,
