@@ -7,7 +7,7 @@ const CODE_SET_KEY = 'disciples_code_set_at';
 /** A player address from res.cloudinary.com is a video file, anything else an iframe player */
 const videoKind = (src) => (src ? (src.startsWith('https://res.cloudinary.com/') ? 'file' : 'iframe') : null);
 
-const DISCIPLE = `id, name, chinese_name, pinyin, focus, photo_url, bio, video_input, video_src, display_order`;
+const DISCIPLE = `id, name, chinese_name, pinyin, focus, photo_url, bio, video_input, video_src, display_order, rank`;
 const ITEM = `id, kind, title, body, url, video_src, file_name, created_at, updated_at`;
 
 const withKind = (row) => (row ? { ...row, video_kind: videoKind(row.video_src) } : row);
@@ -39,10 +39,10 @@ class DiscipleStore {
 
 	async create(d) {
 		const res = await this.pool.query(
-			`INSERT INTO disciples (name, chinese_name, pinyin, focus, photo_url, bio, video_input, video_src, display_order)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, (SELECT COALESCE(MAX(display_order), 0) + 1 FROM disciples))
+			`INSERT INTO disciples (name, chinese_name, pinyin, focus, photo_url, bio, video_input, video_src, rank, display_order)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, (SELECT COALESCE(MAX(display_order), 0) + 1 FROM disciples))
 			 RETURNING ${DISCIPLE}`,
-			[d.name, d.chinese_name, d.pinyin, d.focus, d.photo_url, d.bio, d.video_input, d.video_src]
+			[d.name, d.chinese_name, d.pinyin, d.focus, d.photo_url, d.bio, d.video_input, d.video_src, d.rank]
 		);
 		return withKind(res.rows[0]);
 	}
@@ -50,9 +50,9 @@ class DiscipleStore {
 	async update(id, d) {
 		const res = await this.pool.query(
 			`UPDATE disciples SET name = $2, chinese_name = $3, pinyin = $4, focus = $5, photo_url = $6, bio = $7,
-				video_input = $8, video_src = $9, updated_at = NOW()
+				video_input = $8, video_src = $9, rank = $10, updated_at = NOW()
 			 WHERE id = $1 RETURNING ${DISCIPLE}`,
-			[id, d.name, d.chinese_name, d.pinyin, d.focus, d.photo_url, d.bio, d.video_input, d.video_src]
+			[id, d.name, d.chinese_name, d.pinyin, d.focus, d.photo_url, d.bio, d.video_input, d.video_src, d.rank]
 		);
 		return withKind(res.rows[0]) || null;
 	}

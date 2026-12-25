@@ -26,6 +26,8 @@ const discipleSchema = Joi.object({
 	photo_url: webUrl.allow('', null),
 	bio: text(20000),
 	video: text(4000),
+	// rumen: a card on /lineage; jiming: a name under the cards
+	rank: Joi.string().valid('rumen', 'jiming').default('rumen'),
 });
 
 const itemSchema = Joi.object({
@@ -133,6 +135,7 @@ const disciples_route = (app) => {
 				bio: rich(value.bio),
 				video_input: blank(value.video),
 				video_src: embed?.src || null,
+				rank: value.rank,
 			},
 		};
 	};
