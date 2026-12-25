@@ -3,6 +3,7 @@ const { authenticationToken, requireAdmin, optionalAuth } = require('../middlewa
 const { DiscipleStore } = require('../models/disciples');
 const { clientIp } = require('../utilis/rateLimit');
 const { videoEmbed } = require('../utilis/videoEmbed');
+const { cleanRichText, isEmptyRichText } = require('../utilis/richText');
 const { MAX_FAILURES, LOCKED, takeTry, returnTry } = require('./curriculum');
 
 const NOT_A_VIDEO =
@@ -11,6 +12,11 @@ const NOT_A_VIDEO =
 const text = (max) => Joi.string().trim().max(max).allow('', null);
 const webUrl = Joi.string().trim().max(2000).uri({ scheme: ['https', 'http'] });
 const blank = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+/** Text-editor HTML, cleaned (older plain text kept as is); null when empty */
+const rich = (v) => {
+	if (typeof v !== 'string' || isEmptyRichText(v)) return null;
+	return /<[a-z][\s\S]*>/i.test(v) ? cleanRichText(v) : v.trim();
+};
 
 const discipleSchema = Joi.object({
 	name: Joi.string().trim().min(1).max(200).required(),
@@ -124,7 +130,7 @@ const disciples_route = (app) => {
 				pinyin: blank(value.pinyin),
 				focus: blank(value.focus) || '',
 				photo_url: blank(value.photo_url),
-				bio: blank(value.bio),
+				bio: rich(value.bio),
 				video_input: blank(value.video),
 				video_src: embed?.src || null,
 			},
@@ -191,7 +197,7 @@ const disciples_route = (app) => {
 		const fields = {
 			kind: value.kind,
 			title: value.title,
-			body: blank(value.body),
+			body: rich(value.body),
 			url: value.kind === 'note' ? null : blank(value.url),
 			video_src: null,
 			file_name: value.kind === 'file' ? blank(value.file_name) : null,
