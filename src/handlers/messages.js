@@ -2,6 +2,7 @@
 require('dotenv').config();
 const {
 	MessageStore,
+	FOLDERS,
 	validateMessage,
 	validateConversation,
 } = require('../models/message');
@@ -16,7 +17,7 @@ const stripReads = (rows, viewer) =>
 const hideReads = (rows, viewer) => withAttachmentUrls(stripReads(rows, viewer));
 
 const { AttachmentError, signedAttachmentUpload, verifyAttachment, destroyAttachment, withAttachmentUrls } = require('../utilis/messageAttachments');
-const { isAdmin, directStatus } = require('../utilis/instructorMessaging');
+const { isAdmin, directStatus, restriction } = require('../utilis/instructorMessaging');
 const { notifyNewMessage } = require('../utilis/messageEmails');
 const {
 	authenticationToken,
@@ -40,8 +41,17 @@ const getUserConversations = async (req, res) => {
 	try {
 		const userId = parseInt(req.params.userId);
 
-		const store = new MessageStore(req.app.locals.pool);
-		const rawConversations = await store.getUserConversations(userId);
+		const pool = req.app.locals.pool;
+		const store = new MessageStore(pool);
+		let rawConversations = await store.getUserConversations(userId);
+		// While a member's direct messaging is off, the instructor is gone from
+		// their Messages folder (Feedback and Support stay)
+		if (!req.user?.is_admin && (await restriction(pool, userId)).restricted) {
+			const admins = new Set(
+				(await pool.query('SELECT id FROM users WHERE is_admin')).rows.map((r) => r.id)
+			);
+			rawConversations = rawConversations.filter((c) => c.folder !== 'direct' || !admins.has(c.other_user_id));
+		}
 
 		// Format conversations for frontend
 		const conversations = rawConversations.map((conv) => ({
@@ -65,6 +75,7 @@ const getUserConversations = async (req, res) => {
 				avatar: conv.other_user_avatar,
 			},
 			unread_count: conv.unread_count || 0,
+			folder: conv.folder || 'direct',
 		}));
 
 		return res.status(200).json(conversations);
@@ -203,6 +214,20 @@ const sendMessage = async (req, res) => {
 		messageData.text = String(messageData.text || '').trim();
 		if (!messageData.text && !attachment) return res.status(400).json({ error: 'Write a message or attach a file.' });
 
+		// Which folder: members write in Messages only (Feedback and Support have their own forms)
+		const folder = req.body.folder ?? 'direct';
+		if (!FOLDERS.includes(folder)) {
+			if (attachment) destroyAttachment(attachment.id, attachment.kind).catch(() => {});
+			return res.status(400).json({ error: 'Unknown folder' });
+		}
+		if (folder !== 'direct' && !req.user.is_admin) {
+			if (attachment) destroyAttachment(attachment.id, attachment.kind).catch(() => {});
+			return res.status(403).json({
+				error: 'Use the feedback question or the Support form to write here.',
+				code: 'use_folder_form',
+			});
+		}
+
 		// Members write to the instructor only as a reply (see utilis/instructorMessaging.js)
 		const pool = req.app.locals.pool;
 		if (!req.user.is_admin && (await isAdmin(pool, Number(messageData.recipient_id)))) {
@@ -224,7 +249,9 @@ const sendMessage = async (req, res) => {
 			messageData.recipient_id,
 			messageData.text,
 			messageData.reply_to_id,
-			attachment
+			attachment,
+			null,
+			folder
 		);
 
 		// Email the recipient (once per unread batch); never holds up the send

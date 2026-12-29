@@ -5,6 +5,10 @@ const Joi = require('joi');
  * MessageStore handles all messaging operations
  * Manages conversations, threaded messages, and read status tracking
  */
+const FOLDERS = ['direct', 'feedback', 'support'];
+const folderFor = (source) =>
+	source === 'feedback' || source === 'qa' ? 'feedback' : source === 'support' ? 'support' : 'direct';
+
 class MessageStore {
 	constructor(pool) {
 		this.pool = pool;
@@ -53,11 +57,11 @@ class MessageStore {
 	/**
 	 * Get or create conversation between two users
 	 */
-	async getOrCreateConversation(userId1, userId2) {
+	async getOrCreateConversation(userId1, userId2, folder = 'direct') {
 		try {
 			const res = await this.pool.query(
-				'SELECT get_or_create_conversation($1, $2) as conversation_id',
-				[userId1, userId2]
+				'SELECT get_or_create_conversation($1, $2, $3) as conversation_id',
+				[userId1, userId2, folder]
 			);
 			return res.rows[0].conversation_id;
 		} catch (error) {
@@ -169,12 +173,14 @@ class MessageStore {
 	/**
 	 * Send new message
 	 */
-	async sendMessage(senderId, recipientId, text, replyToId = null, attachment = null, source = null) {
+	async sendMessage(senderId, recipientId, text, replyToId = null, attachment = null, source = null, folder = null) {
 		try {
-			// Get or create conversation
+			// The pair's conversation in this folder (practice questions and Q&A go
+			// to Feedback, support requests to Support, everything else to Messages)
 			const conversationId = await this.getOrCreateConversation(
 				senderId,
-				recipientId
+				recipientId,
+				folder || folderFor(source)
 			);
 
 			// Insert message
@@ -733,6 +739,7 @@ function validateConversation(conversation) {
 
 module.exports = {
 	MessageStore,
+	FOLDERS,
 	validateMessage,
 	validateConversation,
 };

@@ -27,7 +27,7 @@ const message_feedback_flags_route = (app) => {
 				`SELECT m.id, m.sender_id FROM messages m
 				 JOIN conversations c ON c.id = m.conversation_id
 				 JOIN users u ON u.id = m.sender_id
-				 WHERE m.id = $1 AND ($2 = c.user1_id OR $2 = c.user2_id)
+				 WHERE m.id = $1 AND ($2 = c.user1_id OR $2 = c.user2_id) AND c.folder = 'direct'
 				   AND m.sender_id <> $2 AND NOT u.is_admin`,
 				[messageId, adminId]
 			)

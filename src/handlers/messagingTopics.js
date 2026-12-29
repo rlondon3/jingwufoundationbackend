@@ -1,14 +1,14 @@
 const { authenticationToken, requireAdmin } = require('../middleware/auth');
 const { MessageStore } = require('../models/message');
 const { qaStatus } = require('./membershipQa');
-const { instructorId, isAdmin, directStatus } = require('../utilis/instructorMessaging');
+const { instructorId, isAdmin, directStatus, RESTRICTED_SQL, RESTRICT_DAYS } = require('../utilis/instructorMessaging');
 const { notifyNewMessage } = require('../utilis/messageEmails');
 
 /**
  * The ways members reach the instructor (see utilis/instructorMessaging.js):
  *
  * GET  /messages/instructor        what this member can do right now
- * POST /support                    a Support page request (always open)
+ * POST /support                    a Support page request (always open; site, account, billing)
  * POST /messages/feedback-question a practice question during the free period
  * GET/PUT/DELETE /admin/users/:id/messaging   the admin's switch
  */
@@ -19,7 +19,6 @@ const CATEGORIES = {
 	content: 'Content Issue',
 	account: 'Account Issue',
 	billing: 'Billing & Series Pass',
-	other: 'Other',
 };
 const PRIORITIES = { low: 'Low', medium: 'Medium', high: 'High', urgent: 'Urgent' };
 const FEEDBACK_PER_DAY = 3;
@@ -135,7 +134,9 @@ const messaging_topics_route = (app) => {
 	const userId = (req) => Number(req.params.id);
 	app.get('/admin/users/:id/messaging', authenticationToken, requireAdmin, async (req, res) => {
 		const r = await pool.query(
-			`SELECT u.messaging_restricted_at, u.messaging_restricted_reason,
+			`SELECT CASE WHEN ${RESTRICTED_SQL('u')} THEN u.messaging_restricted_at END AS messaging_restricted_at,
+			   CASE WHEN ${RESTRICTED_SQL('u')} THEN u.messaging_restricted_reason END AS messaging_restricted_reason,
+			   CASE WHEN ${RESTRICTED_SQL('u')} THEN u.messaging_restricted_at + INTERVAL '${RESTRICT_DAYS} days' END AS restricted_until,
 			   (SELECT COUNT(*) FROM messages m WHERE m.sender_id = u.id AND m.feedback_flagged_by IS NOT NULL
 			      AND m.feedback_flagged_at > NOW() - INTERVAL '30 days')::int AS flags_30_days
 			 FROM users u WHERE u.id = $1`,
@@ -146,8 +147,10 @@ const messaging_topics_route = (app) => {
 	});
 	app.put('/admin/users/:id/messaging', authenticationToken, requireAdmin, async (req, res) => {
 		const r = await pool.query(
-			`UPDATE users SET messaging_restricted_at = COALESCE(messaging_restricted_at, NOW()), messaging_restricted_reason = 'admin'
-			 WHERE id = $1 AND NOT is_admin RETURNING messaging_restricted_at, messaging_restricted_reason`,
+			`UPDATE users SET messaging_restricted_at = NOW(), messaging_restricted_reason = 'admin'
+			 WHERE id = $1 AND NOT is_admin
+			 RETURNING messaging_restricted_at, messaging_restricted_reason,
+			   messaging_restricted_at + INTERVAL '${RESTRICT_DAYS} days' AS restricted_until`,
 			[userId(req)]
 		);
 		if (!r.rows[0]) return res.status(404).json({ error: 'Member not found' });
@@ -156,7 +159,7 @@ const messaging_topics_route = (app) => {
 	app.delete('/admin/users/:id/messaging', authenticationToken, requireAdmin, async (req, res) => {
 		const r = await pool.query(
 			`UPDATE users SET messaging_restricted_at = NULL, messaging_restricted_reason = NULL
-			 WHERE id = $1 RETURNING messaging_restricted_at, messaging_restricted_reason`,
+			 WHERE id = $1 RETURNING messaging_restricted_at, messaging_restricted_reason, NULL::timestamptz AS restricted_until`,
 			[userId(req)]
 		);
 		if (!r.rows[0]) return res.status(404).json({ error: 'Member not found' });

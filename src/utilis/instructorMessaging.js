@@ -8,12 +8,33 @@
  * each personal message from the instructor allows one reply, within 14 days.
  * Automatic messages (the welcome, notices) allow none.
  *
- * Two feedback flags in 30 days turn direct messaging off for that member;
- * Support and feedback stay open, and the admin can turn it back on.
+ * Two feedback flags in 30 days turn direct messaging off for that member
+ * for 30 days (the admin can also switch it off, for 30 days, or back on
+ * sooner). While it's off the instructor is hidden from their Messages
+ * folder; their Feedback and Support folders stay open.
  */
 const REPLY_DAYS = 14;
 const FLAGS_TO_RESTRICT = 2;
 const FLAG_WINDOW_DAYS = 30;
+/** How long direct messaging stays off */
+const RESTRICT_DAYS = 30;
+
+/** SQL: this users row's messaging-off is still in effect */
+const RESTRICTED_SQL = (alias = 'users') =>
+	`(${alias}.messaging_restricted_at IS NOT NULL AND ${alias}.messaging_restricted_at > NOW() - INTERVAL '${RESTRICT_DAYS} days')`;
+
+/** The member's messaging-off, if in effect: { restricted, restricted_until } */
+const restriction = async (pool, memberId) => {
+	const r = (
+		await pool.query(
+			`SELECT ${RESTRICTED_SQL()} AS restricted,
+			   messaging_restricted_at + INTERVAL '${RESTRICT_DAYS} days' AS restricted_until
+			 FROM users WHERE id = $1`,
+			[memberId]
+		)
+	).rows[0];
+	return { restricted: !!r?.restricted, restricted_until: r?.restricted ? r.restricted_until : null };
+};
 
 /** The instructor everyone's Support and feedback go to (the first admin) */
 const instructorId = async (pool) =>
@@ -27,14 +48,13 @@ const isAdmin = async (pool, userId) =>
  * { allowed, restricted, reply_to_id, reply_until }
  */
 const directStatus = async (pool, memberId, adminId) => {
-	const user = (await pool.query('SELECT messaging_restricted_at FROM users WHERE id = $1', [memberId])).rows[0];
-	const restricted = !!user?.messaging_restricted_at;
+	const { restricted, restricted_until } = await restriction(pool, memberId);
 	const open = (
 		await pool.query(
 			`SELECT a.id, a.sent_at + make_interval(days => $3) AS reply_until
 			 FROM conversations c
 			 JOIN messages a ON a.conversation_id = c.id
-			 WHERE ((c.user1_id = $1 AND c.user2_id = $2) OR (c.user1_id = $2 AND c.user2_id = $1))
+			 WHERE ((c.user1_id = $1 AND c.user2_id = $2) OR (c.user1_id = $2 AND c.user2_id = $1)) AND c.folder = 'direct'
 			   AND a.sender_id = $2 AND a.source IS NULL AND a.text <> '[Message deleted]'
 			   AND a.sent_at > NOW() - make_interval(days => $3)
 			   AND NOT EXISTS (
@@ -48,6 +68,7 @@ const directStatus = async (pool, memberId, adminId) => {
 	return {
 		allowed: !restricted && !!open,
 		restricted,
+		restricted_until,
 		reply_to_id: open?.id || null,
 		reply_until: open?.reply_until || null,
 	};
@@ -68,10 +89,10 @@ const restrictIfRepeated = async (pool, memberId) => {
 	if (n < FLAGS_TO_RESTRICT) return false;
 	const r = await pool.query(
 		`UPDATE users SET messaging_restricted_at = NOW(), messaging_restricted_reason = 'flags'
-		 WHERE id = $1 AND messaging_restricted_at IS NULL RETURNING id`,
+		 WHERE id = $1 AND NOT ${RESTRICTED_SQL()} RETURNING id`,
 		[memberId]
 	);
 	return r.rowCount > 0;
 };
 
-module.exports = { REPLY_DAYS, instructorId, isAdmin, directStatus, restrictIfRepeated };
+module.exports = { REPLY_DAYS, RESTRICT_DAYS, RESTRICTED_SQL, instructorId, isAdmin, directStatus, restriction, restrictIfRepeated };

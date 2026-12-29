@@ -23,7 +23,9 @@ const notifyNewMessage = async (pool, message, recipientId) => {
 	const to = people.rows.find((u) => u.id === recipientId);
 	if (!sender || !to?.email || to.is_active === false) return;
 
-	const link = `${SITE_URL()}/app/messages`;
+	// Straight to the conversation's folder (Feedback, Support or Messages)
+	const folder = (await pool.query('SELECT folder FROM conversations WHERE id = $1', [message.conversation_id])).rows[0]?.folder;
+	const link = `${SITE_URL()}/app/messages${folder && folder !== 'direct' ? `?folder=${folder}` : ''}`;
 	const name = sender.name || 'Someone';
 	const subject = `New message from ${name}`;
 	const html = `<!DOCTYPE html><html><body style="margin:0;padding:24px;background:#f6f4f0;font-family:Arial,Helvetica,sans-serif;color:#333;">
