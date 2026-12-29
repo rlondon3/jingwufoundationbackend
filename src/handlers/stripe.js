@@ -836,7 +836,7 @@ const createCheckout = async (req, res) => {
 				// Create add-on order for resource (linked to course)
 				order = await orderStore.createAddOnOrder({
 					user_id: userId,
-					course_id: course_id, // Keep course_id for resource tracking
+					course_id: null, // publications aren't tied to a course
 					resource_id: resource_id,
 					order_status: 'pending',
 					payment_method: 'stripe',
