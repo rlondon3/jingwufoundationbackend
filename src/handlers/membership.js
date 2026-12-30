@@ -356,6 +356,7 @@ const membership_route = (app) => {
 				price_cents: settings.price_cents,
 				yearly_available: settings.yearly_available,
 				yearly_price_cents: settings.yearly_price_cents,
+				yearly_on_courses: settings.yearly_available && settings.yearly_on_courses,
 				membership: m,
 				// Monthly: the course they chose (a module a month) and switches left
 				courses: m?.has_access && m.plan === 'monthly' ? await store.courseChoices(req.user.id) : null,
@@ -575,11 +576,11 @@ const membership_route = (app) => {
 		}
 	});
 
-	/** PUT /admin/membership { enabled?, price_cents?, yearly_price_cents? } — a new price applies to new members only */
+	/** PUT /admin/membership { enabled?, price_cents?, yearly_price_cents?, yearly_on_courses? } — a new price applies to new members only */
 	app.put('/admin/membership', authenticationToken, requireAdmin, async (req, res) => {
 		try {
-			const { enabled, price_cents, yearly_price_cents } = req.body || {};
-			return res.json(await store.saveSettings({ enabled, price_cents, yearly_price_cents }));
+			const { enabled, price_cents, yearly_price_cents, yearly_on_courses } = req.body || {};
+			return res.json(await store.saveSettings({ enabled, price_cents, yearly_price_cents, yearly_on_courses }));
 		} catch (err) {
 			return fail(res, err, 'save the membership settings');
 		}

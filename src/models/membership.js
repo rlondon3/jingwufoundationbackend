@@ -108,10 +108,11 @@ class MembershipStore {
 	 * plan only when the Pass is enabled and that plan has a price
 	 */
 	async settings() {
-		const [enabled, price, yearly] = await Promise.all([
+		const [enabled, price, yearly, onCourses] = await Promise.all([
 			this.getSetting('membership_enabled'),
 			this.getSetting('membership_price_cents'),
 			this.getSetting('membership_yearly_price_cents'),
+			this.getSetting('membership_yearly_on_courses'),
 		]);
 		const on = enabled === 'true';
 		const price_cents = Number(price) || 0;
@@ -122,10 +123,19 @@ class MembershipStore {
 			yearly_price_cents,
 			available: on && price_cents > 0,
 			yearly_available: on && yearly_price_cents > 0,
+			// Course pages offer the yearly Pass next to buying the course (off until there are enough courses)
+			yearly_on_courses: onCourses === 'true',
 		};
 	}
 
-	async saveSettings({ enabled, price_cents, yearly_price_cents }) {
+	async saveSettings({ enabled, price_cents, yearly_price_cents, yearly_on_courses }) {
+		if (yearly_on_courses !== undefined) {
+			await this.setSetting(
+				'membership_yearly_on_courses',
+				yearly_on_courses ? 'true' : 'false',
+				'Course pages offer the yearly Series Pass next to buying the course'
+			);
+		}
 		if (yearly_price_cents !== undefined) {
 			const cents = Number(yearly_price_cents);
 			if (!Number.isInteger(cents) || cents < 100 || cents > 1000000) {

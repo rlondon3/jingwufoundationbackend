@@ -519,6 +519,62 @@ class PlaylistStore {
 	}
 
 	/**
+	 * "Turn into a Series" (a weekly playlist that has become a Series): a new
+	 * Series, unpublished and marked "Now teaching", made from the playlist
+	 * with toSeries. Its details (category, instructor, level, price...) start
+	 * as the latest Series'; the admin reviews them before publishing.
+	 */
+	async makeSeries(playlistId) {
+		const p = (await this.pool.query('SELECT id, title, description, course_id FROM playlists WHERE id = $1', [playlistId])).rows[0];
+		if (!p) throw new PlaylistError('Playlist not found', 404);
+		if (p.course_id) throw new PlaylistError('That playlist already belongs to a Series');
+		const course = (
+			await this.pool.query(
+				`INSERT INTO courses (title, description, category, instructor_name, skill_level, language, estimated_hours,
+				                      regular_price, thumbnail_url, is_series, is_published, is_current)
+				 SELECT $1, $2, COALESCE(s.category, 'Martial Arts'), COALESCE(s.instructor_name, ''), COALESCE(s.skill_level, 'Beginner'),
+				        COALESCE(s.language, 'English'), COALESCE(s.estimated_hours, 0), COALESCE(s.regular_price, 0), s.thumbnail_url,
+				        TRUE, FALSE, TRUE
+				 FROM (SELECT 1) one
+				 LEFT JOIN LATERAL (SELECT * FROM courses WHERE is_series ORDER BY created_at DESC, id DESC LIMIT 1) s ON TRUE
+				 RETURNING id`,
+				[p.title.slice(0, 255), p.description || p.title]
+			)
+		).rows[0];
+		try {
+			const made = await this.toSeries(playlistId, course.id);
+			return { course_id: course.id, ...made };
+		} catch (err) {
+			await this.pool.query('DELETE FROM courses WHERE id = $1', [course.id]).catch(() => {});
+			throw err;
+		}
+	}
+
+	/**
+	 * "Make a playlist" for a Series built in one go: a draft playlist that
+	 * follows the Series (its video lessons, in order), its first video free.
+	 */
+	async makeForSeries(courseId) {
+		const c = (await this.pool.query('SELECT id, title, description, is_series FROM courses WHERE id = $1', [courseId])).rows[0];
+		if (!c) throw new PlaylistError('Series not found', 404);
+		if (!c.is_series) throw new PlaylistError('Only a Series can have a playlist');
+		let p;
+		try {
+			p = (
+				await this.pool.query(
+					`INSERT INTO playlists (title, description, free_count, status, course_id) VALUES ($1, $2, 1, 'draft', $3) RETURNING *`,
+					[c.title.slice(0, 255), c.description ? plainText(c.description).slice(0, 2000) : null, courseId]
+				)
+			).rows[0];
+		} catch (err) {
+			if (err.code === '23505') throw new PlaylistError('That Series already has a playlist');
+			throw err;
+		}
+		await this.syncOne(p.id, courseId);
+		return p;
+	}
+
+	/**
 	 * Articles placed after this video stay where they are in its playlist
 	 * (after the video before it, or at the start) when it is deleted or moved
 	 */

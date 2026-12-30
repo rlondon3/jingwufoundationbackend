@@ -315,6 +315,28 @@ const playlists_route = (app) => {
 		}
 	});
 
+	/** POST /admin/playlists/:id/make-series: "Turn into a Series" -> { course_id, module_id, lessons } */
+	app.post('/admin/playlists/:id/make-series', authenticationToken, requireAdmin, async (req, res) => {
+		const id = idParam(req, res);
+		if (id == null) return;
+		try {
+			return res.status(201).json(await store.makeSeries(id));
+		} catch (err) {
+			return fail(res, err, 'turn the playlist into a Series');
+		}
+	});
+
+	/** POST /admin/courses/:id/playlist: "Make a playlist" from a Series (a draft that follows it) */
+	app.post('/admin/courses/:id/playlist', authenticationToken, requireAdmin, async (req, res) => {
+		const id = idParam(req, res);
+		if (id == null) return;
+		try {
+			return res.status(201).json(await store.makeForSeries(id));
+		} catch (err) {
+			return fail(res, err, 'make the playlist');
+		}
+	});
+
 	/** PUT /admin/playlists/:id/articles/:articleId { after_video_id }: its place among the videos (null = at the start) */
 	app.put('/admin/playlists/:id/articles/:articleId', authenticationToken, requireAdmin, async (req, res) => {
 		const id = idParam(req, res);
