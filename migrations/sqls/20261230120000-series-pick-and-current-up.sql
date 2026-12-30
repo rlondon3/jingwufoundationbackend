@@ -11,3 +11,13 @@ CREATE TABLE IF NOT EXISTS membership_series_picks (
 	course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
 	picked_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Series a monthly member switched away from: what was released up to
+-- closed_at stays open to them; lessons released later wait until they pick
+-- the Series again (which removes the row)
+CREATE TABLE IF NOT EXISTS membership_series_kept (
+	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+	closed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	PRIMARY KEY (user_id, course_id)
+);

@@ -338,6 +338,8 @@ const membership_route = (app) => {
 					for (const userId of await store.yearlyWithMonthly()) await endMonthlyForYearly(pool, userId);
 				})
 				.then(() => store.syncAll())
+				// Shared articles of lessons that opened this hour get their text
+				.then(() => require('../utilis/sharedArticles').syncOpenedArticles(pool))
 				.catch((err) => console.error('Membership sweep failed:', err.message));
 		setTimeout(sweep, 60 * 1000).unref();
 		setInterval(sweep, 60 * 60 * 1000).unref();

@@ -1,8 +1,9 @@
 /**
  * Series membership: a monthly or yearly subscription (Stripe or PayPal).
  * Yearly opens every published course and Series. Monthly opens the one
- * Series the member picks (switchable once a month) and one course, a module
- * a month (3 course switches a year).
+ * Series the member picks (switchable once a month; a Series they leave keeps
+ * what was released while it was theirs) and one course, a module a month
+ * (3 course switches a year).
  *
  * Access is granted through ordinary enrollments, so course pages, progress
  * and the dashboard work as for a bought Series. Enrollments the membership
@@ -70,7 +71,11 @@ const paypalMembershipUser = (sub) => {
 
 const addMonth = (date, months = 1) => {
 	const d = new Date(date);
-	d.setMonth(d.getMonth() + months);
+	const day = d.getUTCDate();
+	d.setUTCDate(1);
+	d.setUTCMonth(d.getUTCMonth() + months);
+	const last = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+	d.setUTCDate(Math.min(day, last));
 	return d;
 };
 
@@ -179,7 +184,8 @@ class MembershipStore {
 	/**
 	 * Make the user's enrollments match their Pass:
 	 * - yearly: every published course (not Coming soon), whole;
-	 * - monthly: the Series they picked, whole, and the courses they chose,
+	 * - monthly: the Series they picked, whole, the Series they left (as far
+	 *   as released while theirs: see lessonGate), and the courses they chose,
 	 *   as far as released (the current choice releases a module a month);
 	 * - no Pass: everything the Pass granted is paused (kept, never deleted).
 	 * Courses bought outright are never touched.
@@ -201,7 +207,11 @@ class MembershipStore {
 		if (plan === 'yearly') {
 			await grant('true', 'NULL::integer');
 		} else if (plan === 'monthly') {
-			await grant('c.is_series AND c.id IN (SELECT course_id FROM membership_series_picks WHERE user_id = $1)', 'NULL::integer');
+			await grant(
+				`c.is_series AND c.id IN (SELECT course_id FROM membership_series_picks WHERE user_id = $1
+				                         UNION SELECT course_id FROM membership_series_kept WHERE user_id = $1)`,
+				'NULL::integer'
+			);
 			await grant(
 				`c.id IN (SELECT course_id FROM membership_course_choices WHERE user_id = $1) AND NOT c.is_series`,
 				`(SELECT released_modules FROM membership_course_choices WHERE user_id = $1 AND course_id = c.id)`
@@ -213,7 +223,8 @@ class MembershipStore {
 				? `c.is_published AND NOT COALESCE(c.coming_soon, false)`
 				: plan === 'monthly'
 					? `c.is_published AND NOT COALESCE(c.coming_soon, false)
-					   AND ((c.is_series AND c.id IN (SELECT course_id FROM membership_series_picks WHERE user_id = $1))
+					   AND ((c.is_series AND c.id IN (SELECT course_id FROM membership_series_picks WHERE user_id = $1
+					                                 UNION SELECT course_id FROM membership_series_kept WHERE user_id = $1))
 					        OR (NOT c.is_series AND c.id IN (SELECT course_id FROM membership_course_choices WHERE user_id = $1)))`
 					: 'false';
 		await this.pool.query(
@@ -370,12 +381,16 @@ class MembershipStore {
 				[userId]
 			)
 		).rows[0];
-		if (!row) return { course_id: null, title: null, picked_at: null, next_switch_at: null };
+		// Series they left, still open as far as released while theirs
+		const kept = (await this.pool.query('SELECT course_id FROM membership_series_kept WHERE user_id = $1', [userId])).rows.map(
+			(r) => r.course_id
+		);
+		if (!row) return { course_id: null, title: null, picked_at: null, next_switch_at: null, kept };
 		const next = addMonth(row.picked_at);
-		return { ...row, next_switch_at: next > new Date() ? next : null };
+		return { ...row, next_switch_at: next > new Date() ? next : null, kept };
 	}
 
-	/** A monthly member picks (or switches) their Series; the one they leave closes */
+	/** A monthly member picks (or switches) their Series; the one they leave keeps what's released so far */
 	async pickSeries(userId, courseId) {
 		const plan = await this.planWithAccess(userId);
 		if (plan !== 'monthly') {
@@ -403,6 +418,15 @@ class MembershipStore {
 					{ status: 409 }
 				);
 			}
+			// The Series they leave keeps what's been released so far; the one they pick opens whole
+			if (current) {
+				await client.query(
+					`INSERT INTO membership_series_kept (user_id, course_id, closed_at) VALUES ($1, $2, NOW())
+					 ON CONFLICT (user_id, course_id) DO UPDATE SET closed_at = NOW()`,
+					[userId, current.course_id]
+				);
+			}
+			await client.query('DELETE FROM membership_series_kept WHERE user_id = $1 AND course_id = $2', [userId, courseId]);
 			await client.query(
 				`INSERT INTO membership_series_picks (user_id, course_id, picked_at) VALUES ($1, $2, NOW())
 				 ON CONFLICT (user_id) DO UPDATE SET course_id = EXCLUDED.course_id, picked_at = NOW()`,
@@ -419,12 +443,47 @@ class MembershipStore {
 		return this.seriesPick(userId);
 	}
 
-	/** What the Pass opens of the playlists: true (all), a Series id (monthly: their pick), or false */
+	/**
+	 * What the Pass opens of the playlists: { all } (yearly), or the picked
+	 * Series and, for Series they left, the time up to which videos stay open
+	 * (monthly), or null without a Pass.
+	 */
 	async playlistAccess(userId) {
 		const plan = await this.planWithAccess(userId);
-		if (plan === 'yearly') return true;
-		if (plan !== 'monthly') return false;
-		return (await this.seriesPick(userId)).course_id || false;
+		if (plan === 'yearly') return { all: true, series: null, kept: new Map() };
+		if (plan !== 'monthly') return null;
+		const kept = await this.pool.query('SELECT course_id, closed_at FROM membership_series_kept WHERE user_id = $1', [userId]);
+		return {
+			all: false,
+			series: (await this.seriesPick(userId)).course_id,
+			kept: new Map(kept.rows.map((r) => [r.course_id, new Date(r.closed_at)])),
+		};
+	}
+
+	/**
+	 * A monthly member's Series they switched away from: lessons released after
+	 * this time stay closed (null: no such limit). Only while the Pass is what
+	 * opens it (not bought outright, not yearly).
+	 */
+	async seriesCutoff(userId, courseId) {
+		const res = await this.pool.query(
+			`SELECT k.closed_at FROM membership_series_kept k
+			 JOIN user_courses uc ON uc.user_id = k.user_id AND uc.course_id = k.course_id AND uc.is_active AND uc.granted_by_membership
+			 WHERE k.user_id = $1 AND k.course_id = $2`,
+			[userId, courseId]
+		);
+		if (!res.rows[0]) return null;
+		return (await this.planWithAccess(userId)) === 'monthly' ? new Date(res.rows[0].closed_at) : null;
+	}
+
+	/**
+	 * Everything that keeps lessons of a course closed to this student:
+	 * modules not released yet (monthly course pick) and the cutoff of a
+	 * Series they left. Use with lessonClosed().
+	 */
+	async lessonGate(userId, courseId) {
+		const [open, cutoff] = await Promise.all([this.openModuleIds(userId, courseId), this.seriesCutoff(userId, courseId)]);
+		return { open, cutoff };
 	}
 
 	/**
@@ -607,4 +666,30 @@ class MembershipStore {
 	}
 }
 
-module.exports = { MembershipStore, KIND, LIVE, normaliseStatus, stripePeriod, paypalMembershipUser, paypalMembershipPlan, SWITCHES_PER_YEAR };
+/** When a lesson came out: its scheduled time, else when it was added */
+const releasedAt = (l) => new Date(l.publish_at || l.created_at);
+
+/**
+ * Why a lesson is closed to a student (null: open). gate from lessonGate();
+ * the lesson needs module_id, publish_at and created_at.
+ */
+const lessonClosed = (gate, l, now = new Date()) => {
+	if (!l) return null;
+	if (l.publish_at && new Date(l.publish_at) > now) return 'scheduled';
+	if (gate?.open && !gate.open.has(l.module_id)) return 'module';
+	if (gate?.cutoff && l.created_at && releasedAt(l) > gate.cutoff) return 'switched';
+	return null;
+};
+
+module.exports = {
+	MembershipStore,
+	KIND,
+	LIVE,
+	normaliseStatus,
+	stripePeriod,
+	paypalMembershipUser,
+	paypalMembershipPlan,
+	SWITCHES_PER_YEAR,
+	lessonClosed,
+	releasedAt,
+};

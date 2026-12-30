@@ -631,14 +631,21 @@ class PlaylistStore {
 	 * it is locked, and locked ones carry no video address. Admins see
 	 * everything unlocked. Also returns the featured video's id.
 	 */
-	/** passOpens: what the Series Pass unlocks: true (every playlist), a Series id (its playlist), or false */
-	/** articlesOpen: Series Pass articles readable (a Pass, or the free period) */
-	async forStudent(userId, isAdmin = false, passOpens = false, articlesOpen = !!passOpens) {
+	/**
+	 * pass: what the Series Pass unlocks, from MembershipStore.playlistAccess:
+	 * { all } (yearly), or the picked Series' playlist in full and, for a
+	 * Series the member left, the videos released before they switched (kept:
+	 * Series id -> time); null without a Pass.
+	 * articlesOpen: Series Pass articles readable (a Pass, or the free period).
+	 */
+	async forStudent(userId, isAdmin = false, pass = null, articlesOpen = !!pass) {
 		await this.syncSeries();
 		const playlists = (
 			await this.pool.query(
 				`SELECT p.id, p.title, p.description, p.free_count, p.updated_at, p.invites_enabled,
-				        (u.user_id IS NOT NULL) AS unlocked,
+				        (u.user_id IS NOT NULL
+				         OR EXISTS (SELECT 1 FROM user_courses uc WHERE uc.user_id = $1 AND uc.course_id = c.id AND c.is_published
+				                    AND uc.is_active AND NOT COALESCE(uc.granted_by_membership, false))) AS unlocked,
 				        CASE WHEN c.is_published THEN c.id END AS series_id,
 				        CASE WHEN c.is_published THEN c.title END AS series_title,
 				        (c.is_published AND c.is_current) AS series_current
@@ -655,7 +662,8 @@ class PlaylistStore {
 		const allVideos = (
 			await this.pool.query(
 				`SELECT id, playlist_id, title, description, source, youtube_id, private_id, private_format, thumb_offset, is_featured, link_url, link_label,
-				        COALESCE(publish_at, created_at) AS created_at, (publish_at IS NOT NULL AND publish_at > NOW()) AS scheduled
+				        COALESCE(publish_at, created_at) AS created_at, (publish_at IS NOT NULL AND publish_at > NOW()) AS scheduled,
+				        (SELECT COALESCE(l.publish_at, l.created_at) FROM lessons l WHERE l.id = playlist_videos.lesson_id) AS lesson_released_at
 				 FROM playlist_videos WHERE playlist_id = ANY($1) ORDER BY playlist_id, position, id`,
 				[playlists.map((p) => p.id)]
 			)
@@ -685,12 +693,14 @@ class PlaylistStore {
 
 		let featured = null;
 		const result = playlists.map((p) => {
-			const unlocked =
-				isAdmin || passOpens === true || (!!passOpens && p.series_id === passOpens) || p.unlocked;
+			const unlocked = isAdmin || !!pass?.all || (!!pass?.series && p.series_id === pass.series) || p.unlocked;
+			// A Series they switched away from: what came out before the switch stays open
+			const keptUntil = !unlocked && p.series_id ? pass?.kept?.get(p.series_id) : null;
 			const list = videos
 				.filter((v) => v.playlist_id === p.id)
 				.map((v, i) => {
-					const locked = !unlocked && i >= p.free_count;
+					const kept = !!keptUntil && new Date(v.lesson_released_at || v.created_at) <= keptUntil;
+					const locked = !unlocked && !kept && i >= p.free_count;
 					if (v.is_featured) featured = v.id;
 					return {
 						id: v.id,

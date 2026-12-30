@@ -72,7 +72,8 @@ class CourseStore {
 						   'duration_minutes', l.duration_minutes,
 						   'order_sequence', l.order_sequence,
 						   'is_required', l.is_required,
-						   'publish_at', l.publish_at
+						   'publish_at', l.publish_at,
+						   'created_at', l.created_at
 						 ) ORDER BY l.order_sequence
 					   ) as lessons
 				FROM modules m

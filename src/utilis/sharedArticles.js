@@ -32,7 +32,8 @@ const lessonArticleHtml = (text) => {
 };
 
 const LESSON_SQL = `
-	SELECT l.id, l.title, l.lesson_type, l.content_text, m.course_id, c.title AS course_title, c.is_series
+	SELECT l.id, l.title, l.lesson_type, l.content_text, m.course_id, c.title AS course_title, c.is_series,
+	       (l.publish_at IS NOT NULL AND l.publish_at > NOW()) AS scheduled
 	FROM lessons l JOIN modules m ON m.id = l.module_id JOIN courses c ON c.id = m.course_id
 	WHERE l.id = $1`;
 
@@ -45,7 +46,8 @@ const sourceLesson = async (db, lessonId, postId) => {
 	const lesson = (await db.query(LESSON_SQL, [lessonId])).rows[0];
 	if (!lesson) throw new SharedArticleError('That lesson no longer exists');
 	if (lesson.lesson_type !== 'article') throw new SharedArticleError('Only an article lesson can be shared');
-	if (lesson.is_series) throw new SharedArticleError("A Series' lessons are already open to Series Pass members");
+	if (lesson.is_series) throw new SharedArticleError("Only a regular course's lessons can be shared, not a Series'");
+	if (lesson.scheduled) throw new SharedArticleError("That lesson isn't open to students yet. Share it once it opens");
 	if (!lessonArticleHtml(lesson.content_text).trim()) throw new SharedArticleError('That lesson has no text yet');
 	const shared = (
 		await db.query(
@@ -74,6 +76,8 @@ const syncSharedArticle = async (db, lessonId) => {
 		await db.query('UPDATE blog_posts SET source_lesson_id = NULL WHERE source_lesson_id = $1', [lessonId]);
 		return;
 	}
+	// A lesson scheduled for later keeps its article's text until it opens (syncOpenedArticles)
+	if (lesson.scheduled) return;
 	const html = lessonArticleHtml(lesson.content_text);
 	if (!html.trim()) return; // an emptied lesson doesn't empty the article
 	await db.query(
@@ -81,6 +85,15 @@ const syncSharedArticle = async (db, lessonId) => {
 		 WHERE source_lesson_id = $1 AND content IS DISTINCT FROM $2`,
 		[lessonId, html]
 	);
+};
+
+/** Articles whose lesson has opened since its last save get the lesson's text (hourly sweep) */
+const syncOpenedArticles = async (db) => {
+	const due = await db.query(
+		`SELECT bp.source_lesson_id FROM blog_posts bp JOIN lessons l ON l.id = bp.source_lesson_id
+		 WHERE l.publish_at IS NOT NULL AND l.publish_at <= NOW() AND l.publish_at > bp.updated_at`
+	);
+	for (const r of due.rows) await syncSharedArticle(db, r.source_lesson_id);
 };
 
 /** For the article editor: every course's article lessons, and which are taken */
@@ -99,6 +112,7 @@ const lessonOptions = async (db) =>
 	).rows;
 
 module.exports = {
+	syncOpenedArticles,
 	SHARED_PER_COURSE,
 	SharedArticleError,
 	lessonArticleHtml,
