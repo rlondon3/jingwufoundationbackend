@@ -87,7 +87,7 @@ const continue_learning_route = (app) => {
 	 * GET /me/continue -> { items: [...] } newest first, each
 	 *   { kind: 'course' | 'series', course_id, title, lesson: {id,title}, lessons_done, lessons_total }
 	 *   { kind: 'ebook', id, title }
-	 * Monthly Pass: their chosen course (even before they start it) and their last ebook.
+	 * Monthly Pass: their chosen course and Series (even before they start them) and their last ebook.
 	 * Otherwise: the last series, the last course and the last ebook they opened.
 	 */
 	app.get('/me/continue', authenticationToken, async (req, res) => {
@@ -129,6 +129,18 @@ const continue_learning_route = (app) => {
 				if (choice) {
 					const seen = recent.find((r) => r.course_id === choice.course_id);
 					items.push(await courseStop(pool, userId, seen || { ...choice, lesson_id: null }));
+				}
+				// ...and the Series they picked
+				const pick = (
+					await pool.query(
+						`SELECT p.course_id, c.title, c.is_series FROM membership_series_picks p JOIN courses c ON c.id = p.course_id
+						 WHERE p.user_id = $1`,
+						[userId]
+					)
+				).rows[0];
+				if (pick) {
+					const seen = recent.find((r) => r.course_id === pick.course_id);
+					items.push(await courseStop(pool, userId, seen || { ...pick, lesson_id: null }));
 				}
 			} else {
 				const series = recent.find((r) => r.is_series);

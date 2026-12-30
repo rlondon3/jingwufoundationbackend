@@ -105,15 +105,21 @@ const courses_route = (app) => {
 	/** Lesson videos and text only for admins and students with an active enrollment */
 	const hideContent = (l) => (l ? { ...l, content_url: null, content_text: null } : l);
 
+	/** A lesson scheduled for later: closed to students until its time */
+	const scheduled = (l) => !!(l?.publish_at && new Date(l.publish_at) > new Date());
+	const lockScheduled = (l) => (scheduled(l) ? { ...hideContent(l), locked: true, opens_at: l.publish_at } : l);
+
 	/** Monthly Pass: lessons in modules not released yet stay outlines, marked locked */
 	const lockUnreleased = (open, lessons) =>
-		open ? (lessons || []).map((l) => (l && !open.has(l.module_id) ? { ...hideContent(l), locked: true } : l)) : lessons;
+		(lessons || []).map((l) =>
+			l && open && !open.has(l.module_id) ? { ...hideContent(l), locked: true } : lockScheduled(l)
+		);
 
 	const lessonsForViewer = async (req, courseId, lessons) => {
 		const allowed =
 			req.user?.is_admin ||
 			(req.user?.id && courseId && (await new UserStore(req.app.locals.pool).isUserEnrolled(req.user.id, courseId)));
-		if (!allowed) return (lessons || []).map(hideContent);
+		if (!allowed) return (lessons || []).map((l) => (scheduled(l) ? lockScheduled(l) : hideContent(l)));
 		if (req.user?.is_admin) return lessons;
 		const open = await new MembershipStore(req.app.locals.pool).openModuleIds(req.user.id, courseId);
 		const visible = lockUnreleased(open, lessons);
@@ -162,10 +168,15 @@ const courses_route = (app) => {
 				course.modules = course.modules.map((module) => ({
 					...module,
 					lessons: (module.lessons || []).map((lesson) =>
-						lesson ? { ...lesson, content_url: null, content_text: null } : lesson
+						lesson ? (scheduled(lesson) ? lockScheduled(lesson) : { ...lesson, content_url: null, content_text: null }) : lesson
 					),
 				}));
 			} else if (!req.user?.is_admin) {
+				// Lessons scheduled for later stay closed until their time
+				course.modules = course.modules.map((module) => ({
+					...module,
+					lessons: (module.lessons || []).map(lockScheduled),
+				}));
 				// Monthly Pass: modules not released yet stay outlines
 				const open = await new MembershipStore(req.app.locals.pool).openModuleIds(req.user.id, courseId);
 				if (open) {
@@ -653,6 +664,7 @@ const courses_route = (app) => {
 				duration_minutes: req.body.duration_minutes,
 				order_sequence: req.body.order_sequence || nextOrder, // Use provided or auto-generate
 				is_required: req.body.is_required,
+				publish_at: req.body.publish_at || null,
 			};
 
 			// Validate lesson data
@@ -1083,6 +1095,25 @@ const courses_route = (app) => {
 		createLesson
 	);
 	app.put('/lessons/:id', authenticationToken, requireAdmin, updateLesson);
+
+	/** PUT /admin/courses/:id/current { current }: mark a Series as the one being taught now (or not) */
+	app.put('/admin/courses/:id/current', authenticationToken, requireAdmin, async (req, res) => {
+		try {
+			const id = parseInt(req.params.id);
+			if (!Number.isInteger(id) || typeof req.body?.current !== 'boolean') {
+				return res.status(400).json({ error: 'Send current: true or false' });
+			}
+			const r = await pool.query(
+				'UPDATE courses SET is_current = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND is_series RETURNING id, is_current',
+				[id, req.body.current]
+			);
+			if (!r.rowCount) return res.status(404).json({ error: 'Series not found' });
+			return res.json(r.rows[0]);
+		} catch (err) {
+			console.error('Set current Series error:', err.message);
+			return res.status(500).json({ error: 'Could not update the Series' });
+		}
+	});
 	app.delete('/lessons/:id', authenticationToken, requireAdmin, deleteLesson);
 
 	/** Monthly Pass: a lesson in a module not released yet can't be completed or answered */
@@ -1091,11 +1122,12 @@ const courses_route = (app) => {
 			if (req.user?.is_admin) return next();
 			const lesson = (
 				await pool.query(
-					'SELECT l.module_id, m.course_id FROM lessons l JOIN modules m ON m.id = l.module_id WHERE l.id = $1',
+					'SELECT l.module_id, l.publish_at, m.course_id FROM lessons l JOIN modules m ON m.id = l.module_id WHERE l.id = $1',
 					[parseInt(req.params.lessonId)]
 				)
 			).rows[0];
 			if (!lesson) return next();
+			if (scheduled(lesson)) return res.status(403).json({ error: 'This lesson opens later.' });
 			const open = await new MembershipStore(pool).openModuleIds(req.user.id, lesson.course_id);
 			if (open && !open.has(lesson.module_id)) {
 				return res.status(403).json({ error: 'This lesson opens later with your Series Pass.' });

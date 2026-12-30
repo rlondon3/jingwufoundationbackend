@@ -1,6 +1,8 @@
 /**
- * Series membership: one monthly subscription (Stripe or PayPal) that gives
- * access to every published Series.
+ * Series membership: a monthly or yearly subscription (Stripe or PayPal).
+ * Yearly opens every published course and Series. Monthly opens the one
+ * Series the member picks (switchable once a month) and one course, a module
+ * a month (3 course switches a year).
  *
  * Access is granted through ordinary enrollments, so course pages, progress
  * and the dashboard work as for a bought Series. Enrollments the membership
@@ -177,7 +179,7 @@ class MembershipStore {
 	/**
 	 * Make the user's enrollments match their Pass:
 	 * - yearly: every published course (not Coming soon), whole;
-	 * - monthly: every published Series, whole, and the courses they chose,
+	 * - monthly: the Series they picked, whole, and the courses they chose,
 	 *   as far as released (the current choice releases a module a month);
 	 * - no Pass: everything the Pass granted is paused (kept, never deleted).
 	 * Courses bought outright are never touched.
@@ -199,7 +201,7 @@ class MembershipStore {
 		if (plan === 'yearly') {
 			await grant('true', 'NULL::integer');
 		} else if (plan === 'monthly') {
-			await grant('c.is_series', 'NULL::integer');
+			await grant('c.is_series AND c.id IN (SELECT course_id FROM membership_series_picks WHERE user_id = $1)', 'NULL::integer');
 			await grant(
 				`c.id IN (SELECT course_id FROM membership_course_choices WHERE user_id = $1) AND NOT c.is_series`,
 				`(SELECT released_modules FROM membership_course_choices WHERE user_id = $1 AND course_id = c.id)`
@@ -211,7 +213,8 @@ class MembershipStore {
 				? `c.is_published AND NOT COALESCE(c.coming_soon, false)`
 				: plan === 'monthly'
 					? `c.is_published AND NOT COALESCE(c.coming_soon, false)
-					   AND (c.is_series OR c.id IN (SELECT course_id FROM membership_course_choices WHERE user_id = $1))`
+					   AND ((c.is_series AND c.id IN (SELECT course_id FROM membership_series_picks WHERE user_id = $1))
+					        OR (NOT c.is_series AND c.id IN (SELECT course_id FROM membership_course_choices WHERE user_id = $1)))`
 					: 'false';
 		await this.pool.query(
 			`UPDATE user_courses uc SET is_active = false, updated_at = CURRENT_TIMESTAMP
@@ -292,7 +295,7 @@ class MembershipStore {
 		if (!course || !course.is_published || course.coming_soon) {
 			throw Object.assign(new Error('That course is not open yet.'), { status: 404 });
 		}
-		if (course.is_series) throw Object.assign(new Error('Series are already included in your Pass.'), { status: 409 });
+		if (course.is_series) throw Object.assign(new Error('Pick a Series with your Series choice instead.'), { status: 409 });
 		const owned = await this.pool.query(
 			'SELECT 1 FROM user_courses WHERE user_id = $1 AND course_id = $2 AND is_active AND NOT COALESCE(granted_by_membership, false)',
 			[userId, courseId]
@@ -357,6 +360,71 @@ class MembershipStore {
 		}
 		await this.syncAccess(userId);
 		return this.courseChoices(userId);
+	}
+
+	/** A monthly member's Series: which one, and when they may switch again */
+	async seriesPick(userId) {
+		const row = (
+			await this.pool.query(
+				`SELECT p.course_id, p.picked_at, c.title FROM membership_series_picks p JOIN courses c ON c.id = p.course_id WHERE p.user_id = $1`,
+				[userId]
+			)
+		).rows[0];
+		if (!row) return { course_id: null, title: null, picked_at: null, next_switch_at: null };
+		const next = addMonth(row.picked_at);
+		return { ...row, next_switch_at: next > new Date() ? next : null };
+	}
+
+	/** A monthly member picks (or switches) their Series; the one they leave closes */
+	async pickSeries(userId, courseId) {
+		const plan = await this.planWithAccess(userId);
+		if (plan !== 'monthly') {
+			throw Object.assign(new Error(plan === 'yearly' ? 'Your yearly Pass already includes every Series.' : 'Picking a Series needs a monthly Series Pass.'), { status: 409 });
+		}
+		const course = (await this.pool.query('SELECT id, is_published, coming_soon, is_series FROM courses WHERE id = $1', [courseId])).rows[0];
+		if (!course || !course.is_series) throw Object.assign(new Error('That is not a Series.'), { status: 404 });
+		if (!course.is_published || course.coming_soon) throw Object.assign(new Error('That Series is not open yet.'), { status: 404 });
+
+		const client = await this.pool.connect();
+		try {
+			await client.query('BEGIN');
+			await client.query("SELECT pg_advisory_xact_lock(hashtext('membership_series_pick'), $1)", [userId]);
+			const current = (await client.query('SELECT * FROM membership_series_picks WHERE user_id = $1', [userId])).rows[0];
+			if (current?.course_id === courseId) {
+				await client.query('ROLLBACK');
+				return this.seriesPick(userId);
+			}
+			if (current && addMonth(current.picked_at) > new Date()) {
+				const opens = addMonth(current.picked_at);
+				throw Object.assign(
+					new Error(
+						`You can switch your Series once a month. Your next switch opens ${opens.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'America/Los_Angeles' })}.`
+					),
+					{ status: 409 }
+				);
+			}
+			await client.query(
+				`INSERT INTO membership_series_picks (user_id, course_id, picked_at) VALUES ($1, $2, NOW())
+				 ON CONFLICT (user_id) DO UPDATE SET course_id = EXCLUDED.course_id, picked_at = NOW()`,
+				[userId, courseId]
+			);
+			await client.query('COMMIT');
+		} catch (err) {
+			await client.query('ROLLBACK').catch(() => {});
+			throw err;
+		} finally {
+			client.release();
+		}
+		await this.syncAccess(userId);
+		return this.seriesPick(userId);
+	}
+
+	/** What the Pass opens of the playlists: true (all), a Series id (monthly: their pick), or false */
+	async playlistAccess(userId) {
+		const plan = await this.planWithAccess(userId);
+		if (plan === 'yearly') return true;
+		if (plan !== 'monthly') return false;
+		return (await this.seriesPick(userId)).course_id || false;
 	}
 
 	/**

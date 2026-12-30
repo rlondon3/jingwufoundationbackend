@@ -1,0 +1,13 @@
+-- The Series being taught now (a Series can be current again when it's revisited)
+ALTER TABLE courses ADD COLUMN IF NOT EXISTS is_current BOOLEAN NOT NULL DEFAULT false;
+
+-- A lesson stays closed to students until this time (weekly releases)
+ALTER TABLE lessons ADD COLUMN IF NOT EXISTS publish_at TIMESTAMPTZ;
+
+-- Monthly Series Pass: the one Series a member has open. Switching is
+-- allowed once a month (a month after picked_at); the Series left closes.
+CREATE TABLE IF NOT EXISTS membership_series_picks (
+	user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+	course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+	picked_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);

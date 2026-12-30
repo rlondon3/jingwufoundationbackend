@@ -77,11 +77,13 @@ const playlists_route = (app) => {
 	/** GET /playlists — published playlists with each video's locked state, and the featured video */
 	app.get('/playlists', authenticationToken, async (req, res) => {
 		try {
-			// A Series Pass unlocks every playlist (no invite needed)
-			const hasPass = !req.user.is_admin && (await new MembershipStore(pool).hasAccess(req.user.id));
+			// The Series Pass unlocks playlists: yearly every one, monthly the picked Series'
+			const members = new MembershipStore(pool);
+			const hasPass = !req.user.is_admin && (await members.hasAccess(req.user.id));
+			const passOpens = hasPass ? await members.playlistAccess(req.user.id) : false;
 			// Series Pass articles also open during the free period
 			const articlesOpen = hasPass || (!req.user.is_admin && (await new MembershipStore(pool).seriesArticlesOpen(req.user.id)));
-			const data = await store.forStudent(req.user.id, !!req.user.is_admin, hasPass, articlesOpen);
+			const data = await store.forStudent(req.user.id, !!req.user.is_admin, passOpens, articlesOpen);
 			data.has_pass = hasPass;
 			const pending = await store.pendingInvites(req.user.id);
 			data.playlists = data.playlists.map((p) => ({ ...p, pending_invites: pending[p.id] || 0 }));

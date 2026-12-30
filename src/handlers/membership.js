@@ -357,6 +357,8 @@ const membership_route = (app) => {
 				membership: m,
 				// Monthly: the course they chose (a module a month) and switches left
 				courses: m?.has_access && m.plan === 'monthly' ? await store.courseChoices(req.user.id) : null,
+				// Monthly: the one Series they picked, and when they may switch it
+				series: m?.has_access && m.plan === 'monthly' ? await store.seriesPick(req.user.id) : null,
 			});
 		} catch (err) {
 			return fail(res, err, 'load the membership');
@@ -519,6 +521,17 @@ const membership_route = (app) => {
 			return res.json(await store.chooseCourse(req.user.id, courseId));
 		} catch (err) {
 			return fail(res, err, 'choose the course');
+		}
+	});
+
+	/** POST /membership/series { course_id }: a monthly member picks (or switches) their Series */
+	app.post('/membership/series', authenticationToken, async (req, res) => {
+		try {
+			const courseId = Number(req.body?.course_id);
+			if (!Number.isInteger(courseId)) throw new MembershipError('Choose a Series');
+			return res.json(await store.pickSeries(req.user.id, courseId));
+		} catch (err) {
+			return fail(res, err, 'pick the Series');
 		}
 	});
 

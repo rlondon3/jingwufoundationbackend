@@ -399,7 +399,7 @@ class PlaylistStore {
 	async syncOne(playlistId, courseId) {
 		const lessons = (
 			await this.pool.query(
-				`SELECT l.id, l.title, l.content_url, l.content_text, l.private_id, l.private_format, l.private_source, l.created_at
+				`SELECT l.id, l.title, l.content_url, l.content_text, l.private_id, l.private_format, l.private_source, l.created_at, l.publish_at
 				 FROM lessons l JOIN modules m ON m.id = l.module_id
 				 WHERE m.course_id = $1 AND l.lesson_type = 'video' AND COALESCE(l.content_url, '') <> ''
 				 ORDER BY m.order_sequence, m.id, l.order_sequence, l.id`,
@@ -427,19 +427,19 @@ class PlaylistStore {
 		for (const [i, r] of rows.entries()) {
 			await this.pool.query(
 				`INSERT INTO playlist_videos (playlist_id, lesson_id, title, description, source, youtube_id, video_url,
-				                              private_id, private_format, position, created_at)
-				 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+				                              private_id, private_format, position, created_at, publish_at)
+				 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 				 ON CONFLICT (lesson_id) DO UPDATE SET
 				   playlist_id = EXCLUDED.playlist_id, title = EXCLUDED.title, description = EXCLUDED.description,
 				   source = EXCLUDED.source, youtube_id = EXCLUDED.youtube_id, video_url = EXCLUDED.video_url,
 				   private_id = EXCLUDED.private_id, private_format = EXCLUDED.private_format,
-				   position = EXCLUDED.position, updated_at = NOW()
+				   position = EXCLUDED.position, publish_at = EXCLUDED.publish_at, updated_at = NOW()
 				 WHERE (playlist_videos.playlist_id, playlist_videos.title, playlist_videos.description, playlist_videos.source,
 				        playlist_videos.youtube_id, playlist_videos.video_url, playlist_videos.private_id,
-				        playlist_videos.private_format, playlist_videos.position)
+				        playlist_videos.private_format, playlist_videos.position, playlist_videos.publish_at)
 				   IS DISTINCT FROM
 				       (EXCLUDED.playlist_id, EXCLUDED.title, EXCLUDED.description, EXCLUDED.source, EXCLUDED.youtube_id,
-				        EXCLUDED.video_url, EXCLUDED.private_id, EXCLUDED.private_format, EXCLUDED.position)`,
+				        EXCLUDED.video_url, EXCLUDED.private_id, EXCLUDED.private_format, EXCLUDED.position, EXCLUDED.publish_at)`,
 				[
 					playlistId,
 					r.l.id,
@@ -452,6 +452,7 @@ class PlaylistStore {
 					r.private_format,
 					i,
 					r.l.created_at,
+					r.l.publish_at,
 				]
 			);
 		}
@@ -630,16 +631,17 @@ class PlaylistStore {
 	 * it is locked, and locked ones carry no video address. Admins see
 	 * everything unlocked. Also returns the featured video's id.
 	 */
-	/** hasPass: a Series Pass unlocks every playlist */
+	/** passOpens: what the Series Pass unlocks: true (every playlist), a Series id (its playlist), or false */
 	/** articlesOpen: Series Pass articles readable (a Pass, or the free period) */
-	async forStudent(userId, isAdmin = false, hasPass = false, articlesOpen = hasPass) {
+	async forStudent(userId, isAdmin = false, passOpens = false, articlesOpen = !!passOpens) {
 		await this.syncSeries();
 		const playlists = (
 			await this.pool.query(
 				`SELECT p.id, p.title, p.description, p.free_count, p.updated_at, p.invites_enabled,
 				        (u.user_id IS NOT NULL) AS unlocked,
 				        CASE WHEN c.is_published THEN c.id END AS series_id,
-				        CASE WHEN c.is_published THEN c.title END AS series_title
+				        CASE WHEN c.is_published THEN c.title END AS series_title,
+				        (c.is_published AND c.is_current) AS series_current
 				 FROM playlists p
 				 LEFT JOIN playlist_unlocks u ON u.playlist_id = p.id AND u.user_id = $1
 				 LEFT JOIN courses c ON c.id = p.course_id
@@ -683,7 +685,8 @@ class PlaylistStore {
 
 		let featured = null;
 		const result = playlists.map((p) => {
-			const unlocked = isAdmin || hasPass || p.unlocked;
+			const unlocked =
+				isAdmin || passOpens === true || (!!passOpens && p.series_id === passOpens) || p.unlocked;
 			const list = videos
 				.filter((v) => v.playlist_id === p.id)
 				.map((v, i) => {
@@ -714,7 +717,7 @@ class PlaylistStore {
 				locked_count: list.filter((v) => v.locked).length,
 				// After the free videos: invite a friend (true), or a preview of the Series Pass (false)
 				invites: !!p.invites_enabled,
-				series: p.series_id ? { id: p.series_id, title: p.series_title } : null,
+				series: p.series_id ? { id: p.series_id, title: p.series_title, is_current: !!p.series_current } : null,
 				videos: list,
 				articles: articles
 					.filter((a) => a.playlist_id === p.id)
