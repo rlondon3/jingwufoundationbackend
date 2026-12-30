@@ -65,6 +65,7 @@ class CourseStore {
 					   JSON_AGG(
 						 JSON_BUILD_OBJECT(
 						   'id', l.id,
+						   'module_id', l.module_id,
 						   'title', l.title,
 						   'lesson_type', l.lesson_type,
 						   'content_url', l.content_url,

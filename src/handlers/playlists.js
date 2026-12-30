@@ -77,7 +77,7 @@ const playlists_route = (app) => {
 	/** GET /playlists — published playlists with each video's locked state, and the featured video */
 	app.get('/playlists', authenticationToken, async (req, res) => {
 		try {
-			// The Series Pass unlocks playlists: yearly every one, monthly the picked Series' (and what came out before they left an earlier pick)
+			// The Series Pass unlocks playlists: yearly every one; monthly those that aren't a Series' and the picked Series' (plus what came out before they left an earlier pick)
 			const members = new MembershipStore(pool);
 			const hasPass = !req.user.is_admin && (await members.hasAccess(req.user.id));
 			const pass = hasPass ? await members.playlistAccess(req.user.id) : null;

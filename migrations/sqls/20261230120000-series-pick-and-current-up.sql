@@ -21,3 +21,9 @@ CREATE TABLE IF NOT EXISTS membership_series_kept (
 	closed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 	PRIMARY KEY (user_id, course_id)
 );
+
+-- Playlists already turned into a Series: a video still scheduled keeps its
+-- date, now on its lesson (the playlist copies the lesson's from here on)
+UPDATE lessons l SET publish_at = pv.publish_at
+FROM playlist_videos pv
+WHERE pv.lesson_id = l.id AND pv.publish_at > NOW() AND l.publish_at IS NULL;

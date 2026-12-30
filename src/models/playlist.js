@@ -492,8 +492,8 @@ class PlaylistStore {
 				const lesson = (
 					await client.query(
 						`INSERT INTO lessons (module_id, title, lesson_type, content_url, content_text, duration_minutes,
-						                      order_sequence, is_required, private_id, private_format, private_source)
-						 VALUES ($1, $2, 'video', $3, $4, $5, $6, TRUE, $7, $8, $9) RETURNING id`,
+						                      order_sequence, is_required, private_id, private_format, private_source, publish_at)
+						 VALUES ($1, $2, 'video', $3, $4, $5, $6, TRUE, $7, $8, $9, $10) RETURNING id`,
 						[
 							mod.id,
 							v.title,
@@ -504,6 +504,8 @@ class PlaylistStore {
 							v.source === 'cloudinary' ? v.private_id : null,
 							v.source === 'cloudinary' ? v.private_format : null,
 							v.source === 'cloudinary' ? url : null,
+							// A video scheduled for later stays scheduled, now as its lesson
+							v.publish_at || null,
 						]
 					)
 				).rows[0];
@@ -633,7 +635,8 @@ class PlaylistStore {
 	 */
 	/**
 	 * pass: what the Series Pass unlocks, from MembershipStore.playlistAccess:
-	 * { all } (yearly), or the picked Series' playlist in full and, for a
+	 * { all } (yearly), or (monthly) every playlist that isn't a Series',
+	 * the picked Series' playlist in full and, for a
 	 * Series the member left, the videos released before they switched (kept:
 	 * Series id -> time); null without a Pass.
 	 * articlesOpen: Series Pass articles readable (a Pass, or the free period).
@@ -693,7 +696,9 @@ class PlaylistStore {
 
 		let featured = null;
 		const result = playlists.map((p) => {
-			const unlocked = isAdmin || !!pass?.all || (!!pass?.series && p.series_id === pass.series) || p.unlocked;
+			// Any Pass opens a playlist that isn't (yet) a published Series; a Series' playlist follows the monthly pick
+			const unlocked =
+				isAdmin || !!pass?.all || (!!pass && !p.series_id) || (!!pass?.series && p.series_id === pass.series) || p.unlocked;
 			// A Series they switched away from: what came out before the switch stays open
 			const keptUntil = !unlocked && p.series_id ? pass?.kept?.get(p.series_id) : null;
 			const list = videos
