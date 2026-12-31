@@ -3,9 +3,6 @@ const { TermsOfServiceStore } = require('../models/termsOfService');
 const { auditInfo } = require('./termsOfService');
 const { profileError, publicName, attributionLine, profileComplete } = require('../utilis/publicName');
 const { CURRENT_TERMS_VERSION, TERMS_EFFECTIVE_DATE } = require('../utilis/termsVersion');
-const { sendMail, isConfigured } = require('../utilis/mailer');
-const { escapeHtml } = require('../utilis/newsletterTemplate');
-const { layout, p, button, SIGN_OFF, SIGN_OFF_TEXT, SITE_URL } = require('../utilis/publicationFeedbackEmails');
 
 /**
  * Feedback license (rolls out 2027-01-01). Members give first and last name,
@@ -17,14 +14,6 @@ const { layout, p, button, SIGN_OFF, SIGN_OFF_TEXT, SITE_URL } = require('../uti
 
 const PROFILE_FIELDS = `id, is_admin, first_name, last_name, name, martial_art, experience,
 	feedback_consent, feedback_consent_at, terms_version, name_flagged`;
-
-const effectiveDateText = () =>
-	new Date(`${TERMS_EFFECTIVE_DATE}T12:00:00Z`).toLocaleDateString('en-US', {
-		year: 'numeric',
-		month: 'long',
-		day: 'numeric',
-		timeZone: 'UTC',
-	});
 
 /** Why a message can't be published (null = it can) */
 const publishBlock = (message, author) => {
@@ -52,44 +41,6 @@ const excerptFits = (excerpt, text) => {
 		.map(squash)
 		.filter(Boolean);
 	return parts.length > 0 && parts.every((part) => whole.includes(part.replace(/^[“"]|[”"]$/g, '')));
-};
-
-const renderTermsUpdate = (firstName) => {
-	const date = effectiveDateText();
-	const url = `${SITE_URL()}/app`;
-	const heading = 'Our Terms of Service are changing';
-	const greeting = firstName ? `Dear ${escapeHtml(firstName)},` : 'Hello,';
-	const body = `
-      ${p(greeting)}
-      ${p(`We have updated the Terms of Service for the Jing Wu Foundation e-learning platform. The new Terms take effect on <strong>${date}</strong>.`)}
-      ${p('The update adds a Feedback section. Comments, messages, reviews and suggestions you send us about the platform, courses or publications may be published, including in our advertising and promotion, together with your first name, last initial, art and years of training.')}
-      ${p('Feedback you sent before you agree to the new Terms is not covered.')}
-      ${p('It also adds a Series Pass section and updates the payment terms: payments are processed through Stripe or PayPal, all payments are final, including subscription payments, and subscriptions renew automatically until you cancel.')}
-      ${p('The next time you sign in, you will be asked to confirm your name, art and years of training and to agree to the new Terms.')}
-      ${button(url, 'Sign in')}
-      ${p(SIGN_OFF)}`;
-	const text = [
-		greeting.replace(/&#39;/g, "'"),
-		'',
-		`We have updated the Terms of Service for the Jing Wu Foundation e-learning platform. The new Terms take effect on ${date}.`,
-		'',
-		'The update adds a Feedback section. Comments, messages, reviews and suggestions you send us about the platform, courses or publications may be published, including in our advertising and promotion, together with your first name, last initial, art and years of training.',
-		'',
-		'Feedback you sent before you agree to the new Terms is not covered.',
-		'',
-		'It also adds a Series Pass section and updates the payment terms: payments are processed through Stripe or PayPal, all payments are final, including subscription payments, and subscriptions renew automatically until you cancel.',
-		'',
-		'The next time you sign in, you will be asked to confirm your name, art and years of training and to agree to the new Terms.',
-		'',
-		`Sign in: ${url}`,
-		'',
-		SIGN_OFF_TEXT,
-	].join('\n');
-	return {
-		subject: `Updated Terms of Service, effective ${date}`,
-		html: layout(heading, body, 'You are receiving this because you have an account on jingwupai.org.'),
-		text,
-	};
 };
 
 const feedback_license_route = (app) => {
@@ -296,78 +247,6 @@ const feedback_license_route = (app) => {
 			return res.status(500).json({ error: 'Could not save' });
 		}
 	});
-
-	// ---- The one-time "updated Terms" email ----
-	const recipients = (version) =>
-		pool.query(
-			`SELECT u.id, u.email, u.first_name FROM users u
-			 LEFT JOIN terms_update_emails e ON e.user_id = u.id AND e.terms_version = $1
-			 WHERE NOT u.is_admin AND COALESCE(u.is_active, TRUE) AND u.email IS NOT NULL AND e.sent_at IS NULL
-			 ORDER BY u.id`,
-			[version]
-		);
-
-	app.get('/admin/terms-update-email', authenticationToken, requireAdmin, async (req, res) => {
-		try {
-			const version = CURRENT_TERMS_VERSION();
-			const pending = (await recipients(version)).rows.length;
-			const sent = (
-				await pool.query('SELECT COUNT(*)::int AS n, MAX(sent_at) AS last FROM terms_update_emails WHERE terms_version = $1 AND sent_at IS NOT NULL', [version])
-			).rows[0];
-			const failed = (
-				await pool.query('SELECT COUNT(*)::int AS n FROM terms_update_emails WHERE terms_version = $1 AND sent_at IS NULL AND error IS NOT NULL', [version])
-			).rows[0].n;
-			const preview = renderTermsUpdate('Rich');
-			return res.status(200).json({
-				terms_version: version,
-				effective_date: TERMS_EFFECTIVE_DATE,
-				pending,
-				sent: sent.n,
-				last_sent_at: sent.last,
-				failed,
-				email_configured: isConfigured(),
-				preview: { subject: preview.subject, text: preview.text },
-			});
-		} catch (error) {
-			console.error('Terms email status error:', error);
-			return res.status(500).json({ error: 'Could not load' });
-		}
-	});
-
-	/** Send to every member not yet sent this version (safe to repeat: no one gets it twice) */
-	app.post('/admin/terms-update-email/send', authenticationToken, requireAdmin, async (req, res) => {
-		if (req.body?.confirm !== true) return res.status(400).json({ error: 'Confirm the send' });
-		if (!isConfigured()) return res.status(503).json({ error: 'Email is not configured on the server' });
-		try {
-			const version = CURRENT_TERMS_VERSION();
-			const list = (await recipients(version)).rows;
-			let sent = 0;
-			let failed = 0;
-			for (const u of list) {
-				const mail = renderTermsUpdate(u.first_name);
-				try {
-					await sendMail({ to: u.email, ...mail });
-					await pool.query(
-						`INSERT INTO terms_update_emails (user_id, terms_version, sent_at, error) VALUES ($1, $2, NOW(), NULL)
-						 ON CONFLICT (user_id, terms_version) DO UPDATE SET sent_at = NOW(), error = NULL`,
-						[u.id, version]
-					);
-					sent += 1;
-				} catch (err) {
-					failed += 1;
-					await pool.query(
-						`INSERT INTO terms_update_emails (user_id, terms_version, error) VALUES ($1, $2, $3)
-						 ON CONFLICT (user_id, terms_version) DO UPDATE SET error = EXCLUDED.error`,
-						[u.id, version, String(err?.message || err).slice(0, 500)]
-					);
-				}
-			}
-			return res.status(200).json({ sent, failed });
-		} catch (error) {
-			console.error('Terms email send error:', error);
-			return res.status(500).json({ error: 'Could not send' });
-		}
-	});
 };
 
-module.exports = { feedback_license_route, renderTermsUpdate, excerptFits, publishBlock };
+module.exports = { feedback_license_route, excerptFits, publishBlock };
