@@ -28,28 +28,22 @@ const getUserSubscriptions = async (req, res) => {
         s.metadata
       FROM subscriptions s
       LEFT JOIN stripe_subscriptions ss ON s.stripe_subscription_id = ss.subscription_id
-      LEFT JOIN bookings b ON (
-        -- For intensive_mentorship, require a corresponding booking
-        (s.subscription_type = 'intensive_mentorship' AND b.appointment_type = 'intensive_mentorship' AND b.user_id = s.user_id AND b.status = 'confirmed')
-        OR
-        -- For ai_sifu, no booking required
-        (s.subscription_type = 'ai_sifu')
-      )
-      WHERE s.user_id = $1 
+      WHERE s.user_id = $1
       AND s.status IN ('active', 'past_due')
+      -- Only mentorship is listed here (AI Sifu is switched off; the Series
+      -- Pass has its own card)
+      AND s.subscription_type = 'intensive_mentorship'
+      -- A status left at 'active' after the period ended doesn't count
+      AND (s.current_period_end IS NULL OR s.current_period_end > NOW())
       AND (
-        -- Include Stripe subscriptions that are active
         (s.stripe_subscription_id IS NOT NULL AND ss.status IN ('active', 'past_due'))
-        OR 
-        -- Include PayPal subscriptions (no need for stripe_subscriptions check)
-        (s.paypal_subscription_id IS NOT NULL)
+        OR s.paypal_subscription_id IS NOT NULL
       )
-      AND (
-        -- For intensive_mentorship, must have a booking
-        (s.subscription_type = 'intensive_mentorship' AND b.id IS NOT NULL)
-        OR
-        -- For ai_sifu, no booking required
-        (s.subscription_type = 'ai_sifu')
+      -- Counts only with a confirmed booking (EXISTS, so several bookings
+      -- don't repeat the subscription)
+      AND EXISTS (
+        SELECT 1 FROM bookings b
+        WHERE b.user_id = s.user_id AND b.appointment_type = 'intensive_mentorship' AND b.status = 'confirmed'
       )
       ORDER BY s.created_at DESC
     `;
@@ -209,7 +203,7 @@ const cancelIntensiveMentorshipSubscription = async (req, res) => {
     res.json({
       success: true,
       message: stripe_subscription_id 
-        ? `Intensive Mentorship cancelled successfully. You will retain access until ${new Date(current_period_end).toLocaleDateString()}.`
+        ? `Intensive Mentorship cancelled successfully. You will retain access until ${new Date(current_period_end).toLocaleDateString('en-US', { timeZone: 'America/Los_Angeles' })}.`
         : 'Intensive Mentorship cancelled successfully.',
       cancels_at: current_period_end
     });
@@ -236,6 +230,27 @@ const activateIntensiveMentorshipSubscription = async (req, res) => {
     const checkoutSession = await stripe.checkout.sessions.retrieve(session_id);
     if (!checkoutSession || !checkoutSession.subscription) {
       return res.status(404).json({ error: 'Checkout session or subscription not found' });
+    }
+
+    // Only a paid checkout, by this member (their id on it, or their email)
+    if (checkoutSession.status !== 'complete' || !['paid', 'no_payment_required'].includes(checkoutSession.payment_status)) {
+      return res.status(402).json({ error: 'This checkout has not been paid' });
+    }
+    const me = (await req.app.locals.pool.query('SELECT email FROM users WHERE id = $1', [userId])).rows[0];
+    const meta = checkoutSession.metadata || {};
+    const buyerEmail = String(checkoutSession.customer_details?.email || checkoutSession.customer_email || '').toLowerCase();
+    const isMine =
+      [meta.user_id, meta.userId, checkoutSession.client_reference_id].map(String).includes(String(userId)) ||
+      (!!buyerEmail && buyerEmail === String(me?.email || '').toLowerCase());
+    if (!isMine) {
+      return res.status(403).json({ error: 'This checkout belongs to a different account' });
+    }
+    const subId = typeof checkoutSession.subscription === 'string' ? checkoutSession.subscription : checkoutSession.subscription.id;
+    const taken = await req.app.locals.pool.query(
+      'SELECT 1 FROM subscriptions WHERE stripe_subscription_id = $1 AND user_id <> $2', [subId, userId]
+    );
+    if (taken.rows.length) {
+      return res.status(409).json({ error: 'This subscription is already linked to another account' });
     }
 
     // Get the actual subscription details

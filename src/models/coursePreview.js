@@ -8,7 +8,7 @@ class CoursePreviewStore {
 	async index() {
 		try {
 			const sql = `
-				SELECT cp.*, c.title as course_title
+				SELECT cp.*, c.title as course_title, COALESCE(c.is_published, false) AS course_published
 				FROM course_previews cp
 				LEFT JOIN courses c ON cp.course_id = c.id
 				WHERE cp.is_active = true
@@ -24,7 +24,7 @@ class CoursePreviewStore {
 	async show(id) {
 		try {
 			const sql = `
-				SELECT cp.*, c.title as course_title
+				SELECT cp.*, c.title as course_title, COALESCE(c.is_published, false) AS course_published
 				FROM course_previews cp
 				LEFT JOIN courses c ON cp.course_id = c.id
 				WHERE cp.id = $1
@@ -39,7 +39,7 @@ class CoursePreviewStore {
 	async getActivePreviews() {
 		try {
 			const sql = `
-				SELECT cp.*, c.title as course_title
+				SELECT cp.*, c.title as course_title, COALESCE(c.is_published, false) AS course_published
 				FROM course_previews cp
 				LEFT JOIN courses c ON cp.course_id = c.id
 				WHERE cp.is_active = true

@@ -161,7 +161,10 @@ The Jing Wu Method Team${orderRef}
 				const message = await messageStore.sendMessage(
 					adminId,
 					userId,
-					responseMessage
+					responseMessage,
+					null,
+					null,
+					'automated'
 				);
 
 				// Update booking status from 'scheduled' to 'completed'
@@ -869,7 +872,7 @@ const createCheckout = async (req, res) => {
 				try {
 					internalOrder = await orderStore.createAddOnOrder({
 						user_id: userId,
-						course_id: course_id,
+						course_id: null, // publications aren't tied to a course
 						resource_id: resource_id,
 						order_status: 'pending',
 						payment_method: 'paypal',

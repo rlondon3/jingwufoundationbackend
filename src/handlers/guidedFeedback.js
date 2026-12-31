@@ -89,6 +89,12 @@ const initiateFeedback = async (req, res) => {
 	}
 };
 
+// Feedback answers belong to the student who wrote the review (the admin can see all)
+const ownsReview = async (pool, reviewId, user) => {
+	const row = (await pool.query('SELECT user_id FROM reviews WHERE id = $1', [reviewId])).rows[0];
+	return !!row && (user?.is_admin || row.user_id === user?.id);
+};
+
 /**
  * Submit feedback responses
  * POST /feedback/:reviewId/responses
@@ -117,6 +123,9 @@ const submitFeedbackResponses = async (req, res) => {
 			}
 		}
 
+		if (!(await ownsReview(req.app.locals.pool, reviewId, req.user))) {
+			return res.status(404).json({ error: 'Review not found' });
+		}
 		const store = new GuidedFeedbackStore(req.app.locals.pool);
 		await store.submitFeedbackResponses(reviewId, responses, rating);
 
@@ -138,6 +147,9 @@ const submitFeedbackResponses = async (req, res) => {
 const getFeedbackResponses = async (req, res) => {
 	try {
 		const reviewId = parseInt(req.params.reviewId);
+		if (!(await ownsReview(req.app.locals.pool, reviewId, req.user))) {
+			return res.status(404).json({ error: 'Review not found' });
+		}
 
 		const store = new GuidedFeedbackStore(req.app.locals.pool);
 		const responses = await store.getFeedbackResponses(reviewId);

@@ -5,6 +5,10 @@ const Joi = require('joi');
  * MessageStore handles all messaging operations
  * Manages conversations, threaded messages, and read status tracking
  */
+const FOLDERS = ['direct', 'feedback', 'support'];
+const folderFor = (source) =>
+	source === 'feedback' || source === 'qa' ? 'feedback' : source === 'support' ? 'support' : 'direct';
+
 class MessageStore {
 	constructor(pool) {
 		this.pool = pool;
@@ -53,11 +57,11 @@ class MessageStore {
 	/**
 	 * Get or create conversation between two users
 	 */
-	async getOrCreateConversation(userId1, userId2) {
+	async getOrCreateConversation(userId1, userId2, folder = 'direct') {
 		try {
 			const res = await this.pool.query(
-				'SELECT get_or_create_conversation($1, $2) as conversation_id',
-				[userId1, userId2]
+				'SELECT get_or_create_conversation($1, $2, $3) as conversation_id',
+				[userId1, userId2, folder]
 			);
 			return res.rows[0].conversation_id;
 		} catch (error) {
@@ -109,7 +113,8 @@ class MessageStore {
 		conversationId,
 		userId,
 		limit = 50,
-		offset = 0
+		offset = 0,
+		{ beforeId = null, afterId = null } = {}
 	) {
 		try {
 			// First verify user has access to this conversation
@@ -129,23 +134,35 @@ class MessageStore {
         SELECT 
           m.*,
           u.name as sender_name,
-          u.avatar as sender_avatar
+          u.avatar as sender_avatar,
+          -- the message this one replies to (hidden if this viewer deleted it)
+          CASE WHEN r.id IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM message_deletions rd WHERE rd.message_id = r.id AND rd.user_id = $2
+          ) THEN LEFT(r.text, 200) END AS reply_to_text,
+          r.sender_id AS reply_to_sender_id,
+          ru.name AS reply_to_sender_name
         FROM messages m
         JOIN users u ON m.sender_id = u.id
+        LEFT JOIN messages r ON r.id = m.reply_to_id
+        LEFT JOIN users ru ON ru.id = r.sender_id
         WHERE m.conversation_id = $1
         AND NOT EXISTS (
           SELECT 1 FROM message_deletions md 
           WHERE md.message_id = m.id AND md.user_id = $2
         )
-        ORDER BY m.sent_at ASC
-        LIMIT $3 OFFSET $4
+        AND ($5::int IS NULL OR m.id < $5)
+        AND ($6::int IS NULL OR m.id > $6)
       `;
+			// The newest messages (older ones page in with before_id); after_id: only what's new since
+			const paged = `SELECT * FROM (${sql} ORDER BY m.id ${afterId ? 'ASC' : 'DESC'} LIMIT $3 OFFSET $4) w ORDER BY w.id ASC`;
 
-			const res = await this.pool.query(sql, [
+			const res = await this.pool.query(paged, [
 				conversationId,
 				userId,
 				limit,
 				offset,
+				beforeId,
+				afterId,
 			]);
 			return res.rows;
 		} catch (error) {
@@ -156,22 +173,51 @@ class MessageStore {
 	/**
 	 * Send new message
 	 */
-	async sendMessage(senderId, recipientId, text) {
+	async sendMessage(senderId, recipientId, text, replyToId = null, attachment = null, source = null, folder = null) {
 		try {
-			// Get or create conversation
+			// The pair's conversation in this folder (practice questions and Q&A go
+			// to Feedback, support requests to Support, everything else to Messages)
 			const conversationId = await this.getOrCreateConversation(
 				senderId,
-				recipientId
+				recipientId,
+				folder || folderFor(source)
 			);
 
 			// Insert message
 			const sql = `
-        INSERT INTO messages (conversation_id, sender_id, text, message_status, sent_at)
-        VALUES ($1, $2, $3, 'sent', CURRENT_TIMESTAMP) RETURNING *
+        INSERT INTO messages (conversation_id, sender_id, text, message_status, sent_at, reply_to_id,
+          attachment_id, attachment_kind, attachment_format, attachment_name, attachment_bytes, source)
+        VALUES ($1, $2, $3, 'sent', CURRENT_TIMESTAMP,
+          -- only a message from this same conversation can be replied to
+          (SELECT id FROM messages WHERE id = $4 AND conversation_id = $1),
+          $5, $6, $7, $8, $9, $10)
+        RETURNING *
       `;
 
-			const res = await this.pool.query(sql, [conversationId, senderId, text]);
-			return res.rows[0];
+			const a = attachment || {};
+			const res = await this.pool.query(sql, [
+				conversationId,
+				senderId,
+				text,
+				replyToId,
+				a.id || null,
+				a.kind || null,
+				a.format || null,
+				a.name || null,
+				a.bytes || null,
+				source,
+			]);
+			const message = res.rows[0];
+			if (message.reply_to_id) {
+				const q = await this.pool.query(
+					`SELECT r.sender_id AS reply_to_sender_id, ru.name AS reply_to_sender_name,
+					        LEFT(r.text, 200) AS reply_to_text
+					 FROM messages r JOIN users ru ON ru.id = r.sender_id WHERE r.id = $1`,
+					[message.reply_to_id]
+				);
+				Object.assign(message, q.rows[0]);
+			}
+			return message;
 		} catch (error) {
 			throw new Error(`Could not send message: ${error}`);
 		}
@@ -186,11 +232,15 @@ class MessageStore {
 			const sql = `
         UPDATE messages SET 
           message_status = 'read',
+          read_at = CURRENT_TIMESTAMP,
           updated_at = CURRENT_TIMESTAMP
         WHERE id = $1 
         AND sender_id != $2
         AND message_status = 'sent'
-        RETURNING *
+        AND conversation_id IN (
+          SELECT id FROM conversations WHERE user1_id = $2 OR user2_id = $2
+        )
+        RETURNING id, conversation_id, message_status, read_at
       `;
 
 			const res = await this.pool.query(sql, [messageId, userId]);
@@ -201,6 +251,38 @@ class MessageStore {
 	}
 
 	/**
+	 * Edit one's own message (not a deleted one). Returns the message, or null.
+	 */
+	async editMessage(messageId, userId, text) {
+		const res = await this.pool.query(
+			`UPDATE messages SET text = $3, edited_at = NOW(), updated_at = NOW()
+			 WHERE id = $1 AND sender_id = $2 AND text <> '[Message deleted]'
+			 RETURNING *`,
+			[messageId, userId, text]
+		);
+		return res.rows[0] || null;
+	}
+
+	/**
+	 * Read receipts: whether the other person has read each message this user
+	 * sent in the conversation, and when (read_at is empty for reads recorded
+	 * before it was kept). Null if the user isn't in the conversation.
+	 */
+	async readStatus(conversationId, userId) {
+		const member = await this.pool.query(
+			'SELECT 1 FROM conversations WHERE id = $1 AND (user1_id = $2 OR user2_id = $2)',
+			[conversationId, userId]
+		);
+		if (!member.rows.length) return null;
+		const res = await this.pool.query(
+			`SELECT id, message_status, read_at FROM messages
+			 WHERE conversation_id = $1 AND sender_id = $2 ORDER BY id`,
+			[conversationId, userId]
+		);
+		return res.rows;
+	}
+
+	/**
 	 * Mark all messages in conversation as read (for recipient)
 	 */
 	async markConversationRead(conversationId, userId) {
@@ -208,6 +290,7 @@ class MessageStore {
 			const sql = `
         UPDATE messages SET 
           message_status = 'read',
+          read_at = CURRENT_TIMESTAMP,
           updated_at = CURRENT_TIMESTAMP
         WHERE conversation_id = $1 
         AND sender_id != $2
@@ -287,11 +370,14 @@ class MessageStore {
 		try {
 			// Only allow sender to delete their own messages
 			const sql = `
-        UPDATE messages SET 
+        UPDATE messages m SET 
           text = '[Message deleted]',
+          attachment_id = NULL, attachment_kind = NULL, attachment_format = NULL,
+          attachment_name = NULL, attachment_bytes = NULL,
           updated_at = CURRENT_TIMESTAMP
-        WHERE id = $1 AND sender_id = $2
-        RETURNING *
+        FROM (SELECT id, attachment_id, attachment_kind FROM messages WHERE id = $1 AND sender_id = $2) old
+        WHERE m.id = old.id
+        RETURNING m.*, old.attachment_id AS removed_attachment_id, old.attachment_kind AS removed_attachment_kind
       `;
 
 			const res = await this.pool.query(sql, [messageId, userId]);
@@ -630,7 +716,9 @@ function validateMessage(message) {
 	const messageSchema = Joi.object({
 		sender_id: Joi.number().integer().positive().required(),
 		recipient_id: Joi.number().integer().positive().required(),
-		text: Joi.string().min(1).max(2000).required(),
+		// May be empty when a photo or file is attached
+		text: Joi.string().allow('').max(5000).required(),
+		reply_to_id: Joi.number().integer().positive().allow(null),
 	});
 
 	return messageSchema.validate(message);
@@ -651,6 +739,7 @@ function validateConversation(conversation) {
 
 module.exports = {
 	MessageStore,
+	FOLDERS,
 	validateMessage,
 	validateConversation,
 };

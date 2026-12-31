@@ -1,0 +1,1 @@
+ALTER TABLE disciples DROP COLUMN IF EXISTS rank;

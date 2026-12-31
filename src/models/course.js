@@ -65,13 +65,16 @@ class CourseStore {
 					   JSON_AGG(
 						 JSON_BUILD_OBJECT(
 						   'id', l.id,
+						   'module_id', l.module_id,
 						   'title', l.title,
 						   'lesson_type', l.lesson_type,
 						   'content_url', l.content_url,
 						   'content_text', l.content_text,
 						   'duration_minutes', l.duration_minutes,
 						   'order_sequence', l.order_sequence,
-						   'is_required', l.is_required
+						   'is_required', l.is_required,
+						   'publish_at', l.publish_at,
+						   'created_at', l.created_at
 						 ) ORDER BY l.order_sequence
 					   ) as lessons
 				FROM modules m
@@ -265,8 +268,8 @@ class CourseStore {
 		try {
 			const sql = `
         INSERT INTO lessons (module_id, title, lesson_type, content_url, 
-                           content_text, duration_minutes, order_sequence, is_required)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *
+                           content_text, duration_minutes, order_sequence, is_required, publish_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *
       `;
 
 			const res = await this.pool.query(sql, [
@@ -278,6 +281,7 @@ class CourseStore {
 				lesson.duration_minutes || 0,
 				lesson.order_sequence,
 				lesson.is_required !== false,
+				lesson.publish_at || null,
 			]);
 
 			return res.rows[0];
@@ -492,7 +496,8 @@ class CourseStore {
 			const sql = `
         UPDATE lessons SET 
           title=$1, lesson_type=$2, content_url=$3, content_text=$4, 
-          duration_minutes=$5, order_sequence=$6, is_required=$7, updated_at=CURRENT_TIMESTAMP
+          duration_minutes=$5, order_sequence=$6, is_required=$7, updated_at=CURRENT_TIMESTAMP,
+          publish_at = CASE WHEN $9 THEN $10::timestamptz ELSE publish_at END
         WHERE id=$8 RETURNING *
       `;
 
@@ -505,6 +510,8 @@ class CourseStore {
 				lesson.order_sequence,
 				lesson.is_required,
 				id,
+				lesson.publish_at !== undefined,
+				lesson.publish_at || null,
 			]);
 
 			return res.rows[0];
@@ -923,6 +930,8 @@ function validateLesson(lesson) {
 		duration_minutes: Joi.number().integer().min(0).default(0),
 		order_sequence: Joi.number().integer().positive().required(),
 		is_required: Joi.boolean().default(true),
+		// Closed to students until then (weekly releases); empty/null = open now
+		publish_at: Joi.date().iso().allow(null, ''),
 	});
 
 	return lessonSchema.validate(lesson);

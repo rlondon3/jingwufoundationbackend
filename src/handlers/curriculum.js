@@ -175,4 +175,5 @@ const curriculum_route = (app) => {
 	});
 };
 
-module.exports = { curriculum_route };
+// The disciples' page code shares these tries (5 wrong codes per IP per day in all)
+module.exports = { curriculum_route, MAX_FAILURES, LOCKED, triesLeft, takeTry, returnTry };

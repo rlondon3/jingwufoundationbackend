@@ -37,7 +37,7 @@ class WelcomeMessageService {
             const welcomeMessage = await this.generateWelcomeMessage(newUser, latestCourse, instructor);
 
             // Send the welcome message
-            await this.messageStore.sendMessage(instructor.id, newUser.id, welcomeMessage);
+            await this.messageStore.sendMessage(instructor.id, newUser.id, welcomeMessage, null, null, 'welcome');
 
             console.log(`✅ Welcome message sent successfully to ${newUser.name}`);
         } catch (error) {

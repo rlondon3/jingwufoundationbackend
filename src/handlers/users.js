@@ -3,9 +3,34 @@ const { handleInviteSignup } = require('./playlists');
 const { UserStore, handleUserErrors, LEARNING_INTERESTS } = require('../models/user');
 const { CourseStore } = require('../models/course');
 const { MembershipStore } = require('../models/membership');
-const { cancelMembershipsForDeletedAccount } = require('./membership');
+const { cancelMembershipsForDeletedAccount, cancelMembershipForDeactivatedAccount } = require('./membership');
 const { generateToken } = require('../middleware/auth');
+const { rateLimit } = require('../utilis/rateLimit');
 const { TermsOfServiceStore } = require('../models/termsOfService');
+
+/**
+ * Delete a member's old profile photo from Cloudinary, but only a real
+ * uploaded avatar: on our Cloudinary account, in the avatars/ folder, and not
+ * used by anyone else. Members can set their photo to any address, so without
+ * these checks changing it could delete a site image or someone else's photo.
+ */
+const removeOwnAvatar = async (pool, avatarUrl, userId) => {
+	const { deleteImageDirect, extractPublicIdFromUrl } = require('./cloudinary');
+	const cloud = process.env.CLOUDINARY_CLOUD_NAME;
+	let url;
+	try {
+		url = new URL(String(avatarUrl));
+	} catch {
+		return;
+	}
+	if (url.hostname !== 'res.cloudinary.com' || !cloud || url.pathname.split('/')[1] !== cloud) return;
+	if (!/^\/[^/]+\/image\/upload\//.test(url.pathname)) return;
+	const publicId = extractPublicIdFromUrl(url.origin + url.pathname);
+	if (!publicId || !/^avatars\/[^/]+$/.test(publicId)) return;
+	const shared = await pool.query('SELECT 1 FROM users WHERE avatar = $1 AND id <> $2 LIMIT 1', [avatarUrl, userId]);
+	if (shared.rows.length) return;
+	await deleteImageDirect(publicId);
+};
 const { auditInfo } = require('./termsOfService');
 const { sendPlatformWelcome } = require('../utilis/platformWelcome');
 const { profileError, nameError, artError, yearsError } = require('../utilis/publicName');
@@ -28,6 +53,9 @@ const forViewer = (user, viewer) => {
 		// "What would you like to learn?" is for the admin only
 		delete visible.learning_interest;
 		delete visible.learning_interest_at;
+		// When someone was last on the site is for the admin only (no "online" signal to members)
+		delete visible.last_seen_at;
+		delete visible.last_login;
 	}
 	return visible;
 };
@@ -156,7 +184,8 @@ const users_route = (app) => {
 			avatar: req.body.avatar || '',
 			username: req.body.username,
 			password: req.body.password,
-			is_admin: req.body.is_admin || false,
+			// Never from the request: anyone can sign up
+			is_admin: false,
 			city: req.body.city,
 			country: req.body.country,
 			martial_art: art,
@@ -263,7 +292,10 @@ const users_route = (app) => {
 				avatar: req.body.avatar,
 				username: req.body.username,
 				password: req.body.password,
-				is_admin: req.body.is_admin,
+				// Only an admin can change who is an admin; otherwise it stays as it is
+				// (a member saving their profile never sends it, and must not be able to)
+				is_admin:
+					req.user?.is_admin && typeof req.body.is_admin === 'boolean' ? req.body.is_admin : currentUser.is_admin === true,
 				city: req.body.city,
 				country: req.body.country,
 				martial_art: req.body.martial_art,
@@ -304,11 +336,7 @@ const users_route = (app) => {
 			// Clean up old Cloudinary avatar if it changed
 			if (currentUser.avatar && user.avatar && currentUser.avatar !== user.avatar) {
 				try {
-					const { deleteImageDirect, extractPublicIdFromUrl } = require('./cloudinary');
-					const publicId = extractPublicIdFromUrl(currentUser.avatar);
-					if (publicId) {
-						await deleteImageDirect(publicId);
-					}
+					await removeOwnAvatar(req.app.locals.pool, currentUser.avatar, currentUser.id);
 				} catch (imageError) {
 					console.warn('Failed to delete old Cloudinary avatar:', imageError.message);
 					// Don't fail the operation if image cleanup fails
@@ -354,11 +382,7 @@ const users_route = (app) => {
 			// Clean up Cloudinary avatar if it exists
 			if (userToDelete.avatar) {
 				try {
-					const { deleteImageDirect, extractPublicIdFromUrl } = require('./cloudinary');
-					const publicId = extractPublicIdFromUrl(userToDelete.avatar);
-					if (publicId) {
-						await deleteImageDirect(publicId);
-					}
+					await removeOwnAvatar(req.app.locals.pool, userToDelete.avatar, userToDelete.id);
 				} catch (imageError) {
 					console.warn('Failed to delete Cloudinary avatar:', imageError.message);
 					// Don't fail the operation if image cleanup fails
@@ -512,6 +536,12 @@ const users_route = (app) => {
 	const getAllEnrollments = async (req, res) => {
 		try {
 			const enrollments = await store.getAllEnrollments();
+			// Members' pages use this for who's in which course; emails and sign-in times are for the admin only
+			if (!req.user?.is_admin) {
+				return res
+					.status(200)
+					.json(enrollments.map(({ email, last_login, ...e }) => e));
+			}
 			return res.status(200).json(enrollments);
 		} catch (error) {
 			console.error('Get all enrollments error:', error);
@@ -573,7 +603,7 @@ const users_route = (app) => {
 
 	const enrollInCourse = async (req, res) => {
 		const { id: userId, courseId } = req.params;
-		const { startDate } = req.body;
+		const { startDate } = req.body || {};
 
 		try {
 			// Self-enrollment is for free, published courses only. Paid courses
@@ -581,12 +611,15 @@ const users_route = (app) => {
 			// (or this one) to enroll anyone.
 			if (!req.user?.is_admin) {
 				const offered = await req.app.locals.pool.query(
-					'SELECT is_published, regular_price FROM courses WHERE id = $1',
+					'SELECT is_published, regular_price, is_series FROM courses WHERE id = $1',
 					[parseInt(courseId)]
 				);
 				const course = offered.rows[0];
 				if (!course || !course.is_published) {
 					return res.status(404).json({ error: 'Course not found' });
+				}
+				if (course.is_series) {
+					return res.status(402).json({ error: 'A Series opens with the Series Pass' });
 				}
 				if (Number(course.regular_price) > 0) {
 					return res
@@ -728,8 +761,21 @@ const users_route = (app) => {
 				return res.status(404).json({ error: 'User not found' });
 			}
 
+			// A deactivated member can't sign in to cancel: stop the Series Pass
+			// renewing, and the newsletter
+			const passStopped = await cancelMembershipForDeactivatedAccount(pool, userId);
+			await pool.query(
+				'UPDATE users SET newsletter_unsubscribed_at = COALESCE(newsletter_unsubscribed_at, CURRENT_TIMESTAMP) WHERE id = $1',
+				[userId]
+			);
+			await pool.query(
+				'UPDATE newsletter_subscribers SET unsubscribed_at = CURRENT_TIMESTAMP WHERE LOWER(email) = LOWER($1) AND unsubscribed_at IS NULL',
+				[updatedUser.email]
+			);
+
 			return res.status(200).json({
 				message: 'Account deactivated successfully',
+				series_pass_stopped: passStopped,
 				user: {
 					id: updatedUser.id,
 					name: updatedUser.name,
@@ -818,7 +864,10 @@ const users_route = (app) => {
 				await messageStore.sendMessage(
 					req.user.id, // Admin who enrolled them
 					parseInt(userId),
-					`Great news! An administrator has enrolled you in the course "${course.title}". You now have full access to all course materials and can start learning immediately. Welcome to the course!`
+					`Great news! An administrator has enrolled you in the course "${course.title}". You now have full access to all course materials and can start learning immediately. Welcome to the course!`,
+					null,
+					null,
+					'automated'
 				);
 			} catch (messageError) {
 				console.warn('Failed to send enrollment notification:', messageError.message);
@@ -1013,7 +1062,7 @@ const users_route = (app) => {
 	// Define routes
 	app.post('/verify/users', authenticationToken, index);
 	app.post('/verify/user/:id', authenticationToken, show);
-	app.post('/create/user', create);
+	app.post('/create/user', rateLimit({ windowMs: 60 * 60 * 1000, max: 10 }), create);
 	app.put('/user/:id', authenticateUserId, update);
 	app.put('/user/:id/learning-interest', authenticateUserId, setLearningInterest);
 	app.get('/admin/learning-interests', authenticationToken, requireAdmin, learningInterestCounts);
@@ -1050,7 +1099,7 @@ const users_route = (app) => {
 		}
 	});
 	app.delete('/user/:id', authenticateUserId, deleteUser);
-	app.post('/user/authenticate', authenticate);
+	app.post('/user/authenticate', rateLimit({ windowMs: 15 * 60 * 1000, max: 20 }), authenticate);
 
 	// Additional routes for new functionality
 	app.get('/user/:id/profile', authenticationToken, getUserProfile);

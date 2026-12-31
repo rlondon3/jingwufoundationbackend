@@ -12,7 +12,8 @@ const {
 	optionalAuth,
 } = require('../middleware/auth');
 const { UserStore } = require('../models/user');
-const { MembershipStore } = require('../models/membership');
+const { MembershipStore, lessonClosed } = require('../models/membership');
+const { syncSharedArticle } = require('../utilis/sharedArticles');
 const {
 	prepareLessonVideoLater,
 	prepareAllLessonVideos,
@@ -104,18 +105,31 @@ const courses_route = (app) => {
 	/** Lesson videos and text only for admins and students with an active enrollment */
 	const hideContent = (l) => (l ? { ...l, content_url: null, content_text: null } : l);
 
-	/** Monthly Pass: lessons in modules not released yet stay outlines, marked locked */
-	const lockUnreleased = (open, lessons) =>
-		open ? (lessons || []).map((l) => (l && !open.has(l.module_id) ? { ...hideContent(l), locked: true } : l)) : lessons;
+	/**
+	 * A lesson closed to this student stays an outline, marked locked, with why:
+	 * scheduled (opens_at), a module the monthly Pass hasn't released yet, or
+	 * released after they switched away from this Series (after_switch).
+	 * gate: from MembershipStore.lessonGate (null: only the schedule applies).
+	 */
+	const lockClosed = (gate, l) => {
+		const why = lessonClosed(gate, l);
+		if (!why) return l;
+		return {
+			...hideContent(l),
+			locked: true,
+			...(why === 'scheduled' && { opens_at: l.publish_at }),
+			...(why === 'switched' && { after_switch: true }),
+		};
+	};
 
 	const lessonsForViewer = async (req, courseId, lessons) => {
 		const allowed =
 			req.user?.is_admin ||
 			(req.user?.id && courseId && (await new UserStore(req.app.locals.pool).isUserEnrolled(req.user.id, courseId)));
-		if (!allowed) return (lessons || []).map(hideContent);
+		if (!allowed) return (lessons || []).map((l) => hideContent(lockClosed(null, l)));
 		if (req.user?.is_admin) return lessons;
-		const open = await new MembershipStore(req.app.locals.pool).openModuleIds(req.user.id, courseId);
-		const visible = lockUnreleased(open, lessons);
+		const gate = await new MembershipStore(req.app.locals.pool).lessonGate(req.user.id, courseId);
+		const visible = (lessons || []).map((l) => lockClosed(gate, l));
 		const linked = await withPlayLinks(req.app.locals.pool, visible.filter((l) => l && !l.locked));
 		const byId = new Map(linked.map((l) => [l.id, l]));
 		return visible.map((l) => (l && byId.has(l.id) ? byId.get(l.id) : l));
@@ -160,21 +174,18 @@ const courses_route = (app) => {
 			if (!canViewContent) {
 				course.modules = course.modules.map((module) => ({
 					...module,
-					lessons: (module.lessons || []).map((lesson) =>
-						lesson ? { ...lesson, content_url: null, content_text: null } : lesson
-					),
+					lessons: (module.lessons || []).map((lesson) => (lesson ? hideContent(lockClosed(null, lesson)) : lesson)),
 				}));
 			} else if (!req.user?.is_admin) {
-				// Monthly Pass: modules not released yet stay outlines
-				const open = await new MembershipStore(req.app.locals.pool).openModuleIds(req.user.id, courseId);
-				if (open) {
-					course.modules = course.modules.map((module) =>
-						open.has(module.id)
-							? module
-							: { ...module, locked: true, lessons: (module.lessons || []).map((l) => (l ? { ...hideContent(l), locked: true } : l)) }
-					);
-					course.membership_modules = open.size;
-				}
+				// Closed lessons stay outlines: scheduled, not released by the
+				// monthly Pass yet, or new since they left this Series
+				const gate = await new MembershipStore(req.app.locals.pool).lessonGate(req.user.id, courseId);
+				course.modules = course.modules.map((module) => ({
+					...module,
+					...(gate.open && !gate.open.has(module.id) && { locked: true }),
+					lessons: (module.lessons || []).map((l) => lockClosed(gate, l)),
+				}));
+				if (gate.open) course.membership_modules = gate.open.size;
 				// Students play lesson videos through expiring links to private copies
 				const linked = await withPlayLinks(
 					req.app.locals.pool,
@@ -652,6 +663,7 @@ const courses_route = (app) => {
 				duration_minutes: req.body.duration_minutes,
 				order_sequence: req.body.order_sequence || nextOrder, // Use provided or auto-generate
 				is_required: req.body.is_required,
+				publish_at: req.body.publish_at || null,
 			};
 
 			// Validate lesson data
@@ -697,6 +709,10 @@ const courses_route = (app) => {
 				parseInt(req.params.id)
 			);
 			prepareLessonVideoLater(req.app.locals.pool, parseInt(req.params.id));
+			// A Series Pass article made from this lesson gets its new text
+			await syncSharedArticle(req.app.locals.pool, parseInt(req.params.id)).catch((err) =>
+				console.error('Shared article sync failed:', err.message)
+			);
 
 			// Clean up old Cloudinary content if it changed
 			if (
@@ -1078,23 +1094,53 @@ const courses_route = (app) => {
 		createLesson
 	);
 	app.put('/lessons/:id', authenticationToken, requireAdmin, updateLesson);
+
+	/** PUT /admin/courses/:id/current { current }: mark a Series as the one being taught now (or not) */
+	app.put('/admin/courses/:id/current', authenticationToken, requireAdmin, async (req, res) => {
+		try {
+			const id = parseInt(req.params.id);
+			if (!Number.isInteger(id) || typeof req.body?.current !== 'boolean') {
+				return res.status(400).json({ error: 'Send current: true or false' });
+			}
+			const r = await pool.query(
+				'UPDATE courses SET is_current = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND is_series RETURNING id, is_current',
+				[id, req.body.current]
+			);
+			if (!r.rowCount) return res.status(404).json({ error: 'Series not found' });
+			return res.json(r.rows[0]);
+		} catch (err) {
+			console.error('Set current Series error:', err.message);
+			return res.status(500).json({ error: 'Could not update the Series' });
+		}
+	});
 	app.delete('/lessons/:id', authenticationToken, requireAdmin, deleteLesson);
 
-	/** Monthly Pass: a lesson in a module not released yet can't be completed or answered */
+	/**
+	 * Progress and quiz routes: a student acts only as themselves, only in a
+	 * course they're enrolled in, and not on a lesson closed to them (see
+	 * lockClosed). Admins may act for anyone.
+	 */
 	const releasedLessonOnly = async (req, res, next) => {
 		try {
 			if (req.user?.is_admin) return next();
+			// The routes read the student from the body or query: it is always the one signed in
+			if (req.body && typeof req.body === 'object') req.body.userId = req.user.id;
+			// (req.query is re-read on every access in Express 5, so pin a copy)
+			Object.defineProperty(req, 'query', { value: { ...req.query, userId: String(req.user.id) }, configurable: true });
 			const lesson = (
 				await pool.query(
-					'SELECT l.module_id, m.course_id FROM lessons l JOIN modules m ON m.id = l.module_id WHERE l.id = $1',
+					'SELECT l.module_id, l.publish_at, l.created_at, m.course_id FROM lessons l JOIN modules m ON m.id = l.module_id WHERE l.id = $1',
 					[parseInt(req.params.lessonId)]
 				)
 			).rows[0];
 			if (!lesson) return next();
-			const open = await new MembershipStore(pool).openModuleIds(req.user.id, lesson.course_id);
-			if (open && !open.has(lesson.module_id)) {
-				return res.status(403).json({ error: 'This lesson opens later with your Series Pass.' });
+			if (!(await new UserStore(pool).isUserEnrolled(req.user.id, lesson.course_id))) {
+				return res.status(403).json({ error: 'Enroll in this course to save your progress.' });
 			}
+			const why = lessonClosed(await new MembershipStore(pool).lessonGate(req.user.id, lesson.course_id), lesson);
+			if (why === 'scheduled') return res.status(403).json({ error: 'This lesson opens later.' });
+			if (why === 'module') return res.status(403).json({ error: 'This lesson opens later with your Series Pass.' });
+			if (why === 'switched') return res.status(403).json({ error: 'This lesson came out after you switched Series. Pick this Series again to open it.' });
 			return next();
 		} catch (err) {
 			return next(err);

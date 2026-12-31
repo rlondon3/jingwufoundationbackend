@@ -2,6 +2,16 @@
 require('dotenv').config();
 const { NewsStore, validateNews } = require('../models/news');
 const { authenticationToken, requireAdmin } = require('../middleware/auth');
+const { cleanRichText, isEmptyRichText } = require('../utilis/richText');
+const { isHtmlBody } = require('../utilis/newsletterTemplate');
+
+/** A body written in the text editor is cleaned; refuses one with nothing in it */
+const cleanBody = (data) => {
+	if (typeof data?.body !== 'string' || !isHtmlBody(data.body)) return { data };
+	const body = cleanRichText(data.body);
+	if (isEmptyRichText(body)) return { error: 'Write the body of the article' };
+	return { data: { ...data, body } };
+};
 
 /**
  * News Handlers - All business logic for news/updates operations
@@ -144,9 +154,11 @@ const create = async (req, res) => {
 		if (error) {
 			return res.status(400).json({ error: error.details[0].message });
 		}
+		const cleaned = cleanBody(req.body);
+		if (cleaned.error) return res.status(400).json({ error: cleaned.error });
 
 		const store = new NewsStore(req.app.locals.pool);
-		const article = await store.create(req.body);
+		const article = await store.create(cleaned.data);
 
 		return res.status(201).json(article);
 	} catch (error) {
@@ -175,8 +187,11 @@ const update = async (req, res) => {
 			return res.status(400).json({ error: error.details[0].message });
 		}
 
+		const cleaned = cleanBody(req.body);
+		if (cleaned.error) return res.status(400).json({ error: cleaned.error });
+
 		// Update the article
-		const article = await store.update(req.body, parseInt(req.params.id));
+		const article = await store.update(cleaned.data, parseInt(req.params.id));
 
 		// Clean up old Cloudinary thumbnail if it changed
 		if (currentArticle.thumbnail_url && req.body.thumbnail_url && 
@@ -284,6 +299,41 @@ const updateStatus = async (req, res) => {
 	}
 };
 
+/**
+ * Publish an article at a set time, and email it as a newsletter then if
+ * `email` is true. The scheduler (utilis/scheduledPublishing.js) does it.
+ * PUT /admin/news/:id/schedule { at, email }   DELETE to cancel
+ */
+const schedule = async (req, res) => {
+	try {
+		const pool = req.app.locals.pool;
+		const id = parseInt(req.params.id);
+		if (req.method === 'DELETE') {
+			const r = await pool.query(
+				'UPDATE news SET scheduled_at = NULL, scheduled_email = FALSE WHERE id = $1 RETURNING id',
+				[id]
+			);
+			return r.rowCount ? res.status(200).json({ scheduled_at: null, scheduled_email: false }) : res.status(404).json({ error: 'News article not found' });
+		}
+		const at = new Date(req.body?.at);
+		const email = req.body?.email === true;
+		if (Number.isNaN(at.getTime())) return res.status(400).json({ error: 'Choose a date and time' });
+		if (at.getTime() < Date.now() + 60000) return res.status(400).json({ error: 'Choose a time at least a minute from now' });
+		const cur = (await pool.query('SELECT status, newsletter_sent_at FROM news WHERE id = $1', [id])).rows[0];
+		if (!cur) return res.status(404).json({ error: 'News article not found' });
+		if (email && cur.newsletter_sent_at) return res.status(409).json({ error: 'This article was already sent as a newsletter' });
+		if (!email && cur.status === 'published') return res.status(400).json({ error: 'This article is already published' });
+		const r = await pool.query(
+			'UPDATE news SET scheduled_at = $2, scheduled_email = $3 WHERE id = $1 RETURNING scheduled_at, scheduled_email',
+			[id, at, email]
+		);
+		return res.status(200).json(r.rows[0]);
+	} catch (error) {
+		console.error('Schedule news error:', error);
+		return res.status(500).json({ error: 'Failed to schedule the article' });
+	}
+};
+
 // ========================
 // ANALYTICS HANDLERS
 // ========================
@@ -374,6 +424,8 @@ const news_route = (app) => {
 		requireAdmin,
 		updateStatus
 	);
+	app.put('/admin/news/:id/schedule', authenticationToken, requireAdmin, schedule);
+	app.delete('/admin/news/:id/schedule', authenticationToken, requireAdmin, schedule);
 	app.get('/admin/news/stats', authenticationToken, requireAdmin, getStats);
 	app.post(
 		'/admin/news/upload-image',

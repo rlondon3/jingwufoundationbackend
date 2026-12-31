@@ -213,11 +213,14 @@ const password_reset_route = (app) => {
 	const { authenticationToken, requireAdmin } = require('../middleware/auth');
 
 	// Define routes
-	app.post('/user/request-reset', requestReset);
-	app.post('/user/auth-temp', authenticateTemp);
+	// The security-question reset (request-reset, auth-temp, security-questions) is
+	// switched off: it showed a temporary password to anyone who knew a member's
+	// username, city and country. Resets are by emailed link (passwordResetLinks.js).
+	void requestReset;
+	void authenticateTemp;
+	void getSecurityQuestions;
 	app.put('/user/set-new-password', authenticationToken, setNewPassword);
 	app.get('/user/password-status', authenticationToken, getPasswordStatus);
-	app.get('/user/security-questions/:email', getSecurityQuestions);
 	app.delete(
 		'/admin/cleanup-resets',
 		authenticationToken,

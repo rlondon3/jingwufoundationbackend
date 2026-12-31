@@ -505,8 +505,10 @@ const orders_route = (app) => {
 	);
 
 	// User routes (authenticated users can create orders and view their own)
-	app.post('/orders', authenticationToken, create);
-	app.post('/orders/addons', authenticationToken, createAddOnOrder);
+	// Admin only: these take the buyer and the status from the request, so a
+	// member could mark their own order paid. Checkout creates orders itself.
+	app.post('/orders', authenticationToken, requireAdmin, create);
+	app.post('/orders/addons', authenticationToken, requireAdmin, createAddOnOrder);
 	app.get('/users/:userId/orders', authenticateUserId, getUserOrders);
 	app.get('/users/:userId/purchases', authenticateUserId, getUserPurchases);
 	app.get(

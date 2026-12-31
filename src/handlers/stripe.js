@@ -12,6 +12,7 @@ const {
 } = require('../middleware/auth');
 const { generateResourcePdf, pdfFileName } = require('../utilis/resourcePdf');
 const { deliverShopPurchase, emailSchema } = require('./shopPurchases');
+const { ShopPurchaseStore } = require('../models/shopPurchase');
 
 const { OrderStore } = require('../models/order');
 const { handleStripeMembershipEvent } = require('./membership');
@@ -154,7 +155,10 @@ The Jing Wu Method Team${sessionRef}
 				const message = await messageStore.sendMessage(
 					adminId,
 					userId,
-					responseMessage
+					responseMessage,
+					null,
+					null,
+					'automated'
 				);
 
 				// Update booking status from 'scheduled' to 'completed' AFTER message is sent
@@ -541,6 +545,12 @@ const createCheckout = async (req, res) => {
 			});
 		}
 
+		// A Stripe price chosen by the page would charge its amount for whatever
+		// course or ebook the page names: the site never sends one
+		if (price_id) {
+			return res.status(400).json({ error: 'Choose what to buy from the site' });
+		}
+
 		// Charge the database price, never the one the page sent. Only
 		// published courses (not drafts or Coming soon) and published, paid
 		// resources can be bought.
@@ -833,7 +843,7 @@ const createCheckout = async (req, res) => {
 				// Create add-on order for resource (linked to course)
 				order = await orderStore.createAddOnOrder({
 					user_id: userId,
-					course_id: course_id, // Keep course_id for resource tracking
+					course_id: null, // publications aren't tied to a course
 					resource_id: resource_id,
 					order_status: 'pending',
 					payment_method: 'stripe',
@@ -1409,6 +1419,31 @@ const createReunionCheckout = async (req, res) => {
 };
 
 /**
+ * A paid shop checkout: mark our order completed, fill in the buyer's email
+ * from Stripe if they didn't give one, and email their PDF copy (once). Used
+ * by the webhook and, as a safety net for a missed webhook, by the thank-you
+ * page's routes once Stripe confirms the payment.
+ */
+const completePaidShopOrder = async (pool, session, order = null) => {
+	const stripeOrderStore = new StripeOrderStore(pool);
+	const current = order || (await stripeOrderStore.findByCheckoutSessionId(session.id));
+	if (!current || session.payment_status !== 'paid') return;
+	if (current.status !== 'completed') {
+		await stripeOrderStore.updatePaymentStatus(session.id, {
+			paymentIntentId: typeof session.payment_intent === 'string' ? session.payment_intent : session.payment_intent?.id,
+			paymentStatus: 'paid',
+			status: 'completed',
+		});
+		if (order) console.log(`Shop order ${current.id} completed from the thank-you page (no webhook had arrived)`);
+	}
+	if (!current.buyer_email) {
+		const { value, error } = emailSchema.validate(session.customer_details?.email || '');
+		if (value && !error) await new ShopPurchaseStore(pool).setMissingEmail('stripe', current.id, value);
+	}
+	await deliverShopPurchase(pool, 'stripe', session.id);
+};
+
+/**
  * Public resource download after shop purchase
  * GET /stripe/shop-download/:sessionId
  */
@@ -1430,6 +1465,13 @@ const shopDownload = async (req, res) => {
 		// Check payment status from Stripe session (more reliable than DB which might not be updated yet)
 		if (session.payment_status !== 'paid') {
 			return res.status(404).json({ error: 'Payment not completed yet' });
+		}
+
+		// Safety net: the webhook may not have arrived
+		if (order.status !== 'completed') {
+			completePaidShopOrder(req.app.locals.pool, session, order).catch((err) =>
+				console.error('Completing shop order from download failed:', err.message)
+			);
 		}
 
 		// Extract resource info from session metadata
@@ -1486,6 +1528,13 @@ const shopInfo = async (req, res) => {
 		// Check payment status from Stripe session
 		if (session.payment_status !== 'paid') {
 			return res.status(404).json({ error: 'Payment not completed yet' });
+		}
+
+		// Safety net: the webhook may not have arrived
+		if (order.status !== 'completed') {
+			completePaidShopOrder(req.app.locals.pool, session, order).catch((err) =>
+				console.error('Completing shop order from thank-you page failed:', err.message)
+			);
 		}
 
 		// Extract resource info from session metadata
@@ -1763,26 +1812,11 @@ async function handleStripeEvent(event, pool) {
 					`Shop purchase completed for resource ID: ${metadata.resource_id}`
 				);
 
-				// Update the existing stripe_orders record with payment details
-				const stripeOrderStore = new StripeOrderStore(pool);
+				// Mark it paid, fill in a missing buyer email, email their PDF copy
 				try {
-					await stripeOrderStore.updatePaymentStatus(checkout_session_id, {
-						paymentIntentId: payment_intent,
-						paymentStatus: 'paid',
-						status: 'completed',
-					});
+					await completePaidShopOrder(pool, stripeData);
 				} catch (error) {
-					console.error(
-						'Failed to update shop purchase payment status:',
-						error
-					);
-				}
-
-				// Email their PDF copy
-				try {
-					await deliverShopPurchase(pool, 'stripe', checkout_session_id);
-				} catch (error) {
-					console.error('Failed to start shop purchase email:', error);
+					console.error('Failed to complete shop purchase:', error);
 				}
 			} else if (metadata?.is_class_purchase === 'true') {
 				// Handle class fee payment - mark the pre-created order paid, then

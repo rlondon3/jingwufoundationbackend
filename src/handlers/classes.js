@@ -124,6 +124,18 @@ const enrollInClass = async (req, res) => {
 		const classId = parseInt(req.params.id);
 		const userId = req.user.id;
 
+		// Members join free, published classes here; paid classes go through
+		// checkout, and the admin adds people from the dashboard
+		if (!req.user.is_admin) {
+			const cls = (
+				await req.app.locals.pool.query('SELECT price, is_published FROM classes WHERE id = $1', [classId])
+			).rows[0];
+			if (!cls || !cls.is_published) return res.status(404).json({ error: 'Class not found' });
+			if (Number(cls.price) > 0) {
+				return res.status(402).json({ error: 'This class needs to be purchased before you can join.' });
+			}
+		}
+
 		const store = new ClassesStore(req.app.locals.pool);
 		const result = await store.enrollInClass(userId, classId);
 

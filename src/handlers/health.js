@@ -1,3 +1,4 @@
+const { authenticationToken, requireAdmin } = require('../middleware/auth');
 // handlers/health.js
 
 const health_route = (app) => {
@@ -24,7 +25,8 @@ const health_route = (app) => {
 	});
 
 	// Database info endpoint
-	app.get('/api/db-info', async (req, res) => {
+	// Database details: admin only
+	app.get('/api/db-info', authenticationToken, requireAdmin, async (req, res) => {
 		try {
 			const result = await pool.query(`
           SELECT 
@@ -48,7 +50,7 @@ const health_route = (app) => {
 	});
 
 	// Test database operations
-	app.get('/api/test-db', async (req, res) => {
+	app.get('/api/test-db', authenticationToken, requireAdmin, async (req, res) => {
 		try {
 
 			// Test creating a temporary table

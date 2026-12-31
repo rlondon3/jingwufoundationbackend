@@ -8,11 +8,12 @@ const { lookupStripeCode } = require('./stripeCoupons');
 /** A published course's title and price, or null if it can't be bought. */
 const coursePrice = async (pool, courseId) => {
 	const res = await pool.query(
-		'SELECT title, regular_price, is_published FROM courses WHERE id = $1',
+		'SELECT title, regular_price, is_published, is_series FROM courses WHERE id = $1',
 		[courseId]
 	);
 	const course = res.rows[0];
-	if (!course || !course.is_published) return null;
+	// A Series isn't sold on its own: it opens with the Series Pass
+	if (!course || !course.is_published || course.is_series) return null;
 	return { title: course.title, price: Number(course.regular_price) };
 };
 

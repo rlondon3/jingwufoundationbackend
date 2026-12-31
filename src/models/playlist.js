@@ -55,6 +55,8 @@ const videoSchema = Joi.object({
 	/* A link shown with the video, e.g. to its article */
 	link_url: Joi.string().trim().uri({ scheme: ['http', 'https'] }).max(2000).allow('', null),
 	link_label: Joi.string().trim().max(80).allow('', null),
+	/* Hidden from students until this time (null: shown now) */
+	publish_at: Joi.date().allow(null),
 });
 
 /** Frames the admin can pick a thumbnail from: the first seconds (title card), then through the video */
@@ -243,11 +245,11 @@ class PlaylistStore {
 		await this.notASeriesPlaylist(playlistId);
 		const src = await videoSource(data);
 		const res = await this.pool.query(
-			`INSERT INTO playlist_videos (playlist_id, title, description, source, youtube_id, video_url, private_id, private_format, duration, link_url, link_label, position)
-			 SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, COALESCE(MAX(position) + 1, 0)
+			`INSERT INTO playlist_videos (playlist_id, title, description, source, youtube_id, video_url, private_id, private_format, duration, link_url, link_label, publish_at, position)
+			 SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, COALESCE(MAX(position) + 1, 0)
 			 FROM playlist_videos WHERE playlist_id = $1
 			 RETURNING *`,
-			[playlistId, v.title, v.description || null, src.source, src.youtube_id, src.video_url, src.private_id, src.private_format, src.duration, v.link_url || null, v.link_label || null]
+			[playlistId, v.title, v.description || null, src.source, src.youtube_id, src.video_url, src.private_id, src.private_format, src.duration, v.link_url || null, v.link_label || null, v.publish_at || null]
 		).catch(async (err) => {
 			await destroyCopies([src.private_id]);
 			if (err.code === '23503') throw new PlaylistError('Playlist not found', 404);
@@ -312,6 +314,7 @@ class PlaylistStore {
 				   playlist_id = COALESCE($13::int, playlist_id),
 				   link_url = CASE WHEN $14::boolean THEN $15 ELSE link_url END,
 				   link_label = CASE WHEN $16::boolean THEN $17 ELSE link_label END,
+				   publish_at = CASE WHEN $18::boolean THEN $19::timestamptz ELSE publish_at END,
 				   updated_at = NOW()
 				 WHERE id = $1 RETURNING *`,
 				[
@@ -332,6 +335,8 @@ class PlaylistStore {
 					v.link_url || null,
 					v.link_label !== undefined,
 					v.link_label || null,
+					v.publish_at !== undefined,
+					v.publish_at || null,
 				]
 			)
 			.catch(async (err) => {
@@ -394,7 +399,7 @@ class PlaylistStore {
 	async syncOne(playlistId, courseId) {
 		const lessons = (
 			await this.pool.query(
-				`SELECT l.id, l.title, l.content_url, l.content_text, l.private_id, l.private_format, l.private_source, l.created_at
+				`SELECT l.id, l.title, l.content_url, l.content_text, l.private_id, l.private_format, l.private_source, l.created_at, l.publish_at
 				 FROM lessons l JOIN modules m ON m.id = l.module_id
 				 WHERE m.course_id = $1 AND l.lesson_type = 'video' AND COALESCE(l.content_url, '') <> ''
 				 ORDER BY m.order_sequence, m.id, l.order_sequence, l.id`,
@@ -422,19 +427,19 @@ class PlaylistStore {
 		for (const [i, r] of rows.entries()) {
 			await this.pool.query(
 				`INSERT INTO playlist_videos (playlist_id, lesson_id, title, description, source, youtube_id, video_url,
-				                              private_id, private_format, position, created_at)
-				 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+				                              private_id, private_format, position, created_at, publish_at)
+				 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 				 ON CONFLICT (lesson_id) DO UPDATE SET
 				   playlist_id = EXCLUDED.playlist_id, title = EXCLUDED.title, description = EXCLUDED.description,
 				   source = EXCLUDED.source, youtube_id = EXCLUDED.youtube_id, video_url = EXCLUDED.video_url,
 				   private_id = EXCLUDED.private_id, private_format = EXCLUDED.private_format,
-				   position = EXCLUDED.position, updated_at = NOW()
+				   position = EXCLUDED.position, publish_at = EXCLUDED.publish_at, updated_at = NOW()
 				 WHERE (playlist_videos.playlist_id, playlist_videos.title, playlist_videos.description, playlist_videos.source,
 				        playlist_videos.youtube_id, playlist_videos.video_url, playlist_videos.private_id,
-				        playlist_videos.private_format, playlist_videos.position)
+				        playlist_videos.private_format, playlist_videos.position, playlist_videos.publish_at)
 				   IS DISTINCT FROM
 				       (EXCLUDED.playlist_id, EXCLUDED.title, EXCLUDED.description, EXCLUDED.source, EXCLUDED.youtube_id,
-				        EXCLUDED.video_url, EXCLUDED.private_id, EXCLUDED.private_format, EXCLUDED.position)`,
+				        EXCLUDED.video_url, EXCLUDED.private_id, EXCLUDED.private_format, EXCLUDED.position, EXCLUDED.publish_at)`,
 				[
 					playlistId,
 					r.l.id,
@@ -447,6 +452,7 @@ class PlaylistStore {
 					r.private_format,
 					i,
 					r.l.created_at,
+					r.l.publish_at,
 				]
 			);
 		}
@@ -486,8 +492,8 @@ class PlaylistStore {
 				const lesson = (
 					await client.query(
 						`INSERT INTO lessons (module_id, title, lesson_type, content_url, content_text, duration_minutes,
-						                      order_sequence, is_required, private_id, private_format, private_source)
-						 VALUES ($1, $2, 'video', $3, $4, $5, $6, TRUE, $7, $8, $9) RETURNING id`,
+						                      order_sequence, is_required, private_id, private_format, private_source, publish_at)
+						 VALUES ($1, $2, 'video', $3, $4, $5, $6, TRUE, $7, $8, $9, $10) RETURNING id`,
 						[
 							mod.id,
 							v.title,
@@ -498,6 +504,8 @@ class PlaylistStore {
 							v.source === 'cloudinary' ? v.private_id : null,
 							v.source === 'cloudinary' ? v.private_format : null,
 							v.source === 'cloudinary' ? url : null,
+							// A video scheduled for later stays scheduled, now as its lesson
+							v.publish_at || null,
 						]
 					)
 				).rows[0];
@@ -508,6 +516,63 @@ class PlaylistStore {
 		});
 		await this.syncOne(playlistId, courseId);
 		return made;
+	}
+
+	/**
+	 * "Turn into a Series" (a weekly playlist that has become a Series): a new
+	 * Series, unpublished and marked "Now teaching", made from the playlist
+	 * with toSeries. Its details (category, instructor, level, image) start as
+	 * the latest Series'; the admin reviews them before publishing. A Series
+	 * has no price of its own (it opens with the Series Pass).
+	 */
+	async makeSeries(playlistId) {
+		const p = (await this.pool.query('SELECT id, title, description, course_id FROM playlists WHERE id = $1', [playlistId])).rows[0];
+		if (!p) throw new PlaylistError('Playlist not found', 404);
+		if (p.course_id) throw new PlaylistError('That playlist already belongs to a Series');
+		const course = (
+			await this.pool.query(
+				`INSERT INTO courses (title, description, category, instructor_name, skill_level, language, estimated_hours,
+				                      regular_price, thumbnail_url, is_series, is_published, is_current)
+				 SELECT $1, $2, COALESCE(s.category, 'Martial Arts'), COALESCE(s.instructor_name, ''), COALESCE(s.skill_level, 'Beginner'),
+				        COALESCE(s.language, 'English'), COALESCE(s.estimated_hours, 0), 0, s.thumbnail_url,
+				        TRUE, FALSE, TRUE
+				 FROM (SELECT 1) one
+				 LEFT JOIN LATERAL (SELECT * FROM courses WHERE is_series ORDER BY created_at DESC, id DESC LIMIT 1) s ON TRUE
+				 RETURNING id`,
+				[p.title.slice(0, 255), p.description || p.title]
+			)
+		).rows[0];
+		try {
+			const made = await this.toSeries(playlistId, course.id);
+			return { course_id: course.id, ...made };
+		} catch (err) {
+			await this.pool.query('DELETE FROM courses WHERE id = $1', [course.id]).catch(() => {});
+			throw err;
+		}
+	}
+
+	/**
+	 * "Make a playlist" for a Series built in one go: a draft playlist that
+	 * follows the Series (its video lessons, in order), its first video free.
+	 */
+	async makeForSeries(courseId) {
+		const c = (await this.pool.query('SELECT id, title, description, is_series FROM courses WHERE id = $1', [courseId])).rows[0];
+		if (!c) throw new PlaylistError('Series not found', 404);
+		if (!c.is_series) throw new PlaylistError('Only a Series can have a playlist');
+		let p;
+		try {
+			p = (
+				await this.pool.query(
+					`INSERT INTO playlists (title, description, free_count, status, course_id) VALUES ($1, $2, 1, 'draft', $3) RETURNING *`,
+					[c.title.slice(0, 255), c.description ? plainText(c.description).slice(0, 2000) : null, courseId]
+				)
+			).rows[0];
+		} catch (err) {
+			if (err.code === '23505') throw new PlaylistError('That Series already has a playlist');
+			throw err;
+		}
+		await this.syncOne(p.id, courseId);
+		return p;
 	}
 
 	/**
@@ -546,9 +611,10 @@ class PlaylistStore {
 			   SELECT COALESCE(playlist_videos_seen_at, created_at::timestamptz, NOW()) AS at FROM users WHERE id = $1
 			 ), fresh AS (
 			   SELECT v.id, v.title, p.id AS playlist_id, p.title AS playlist_title,
-			          GREATEST(v.created_at, COALESCE(p.published_at, v.created_at)) AS uploaded_at
+			          GREATEST(COALESCE(v.publish_at, v.created_at), COALESCE(p.published_at, v.created_at)) AS uploaded_at
 			   FROM playlist_videos v JOIN playlists p ON p.id = v.playlist_id, seen
-			   WHERE p.status = 'published' AND GREATEST(v.created_at, COALESCE(p.published_at, v.created_at)) > seen.at
+			   WHERE p.status = 'published' AND (v.publish_at IS NULL OR v.publish_at <= NOW())
+			     AND GREATEST(COALESCE(v.publish_at, v.created_at), COALESCE(p.published_at, v.created_at)) > seen.at
 			 )
 			 SELECT *, COUNT(*) OVER ()::int AS total FROM fresh ORDER BY uploaded_at DESC, id DESC LIMIT $2`,
 			[userId, limit]
@@ -565,7 +631,7 @@ class PlaylistStore {
 	async youtubeStillId(videoId) {
 		const res = await this.pool.query(
 			`SELECT v.youtube_id FROM playlist_videos v JOIN playlists p ON p.id = v.playlist_id
-			 WHERE v.id = $1 AND v.source = 'youtube' AND p.status = 'published'`,
+			 WHERE v.id = $1 AND v.source = 'youtube' AND p.status = 'published' AND (v.publish_at IS NULL OR v.publish_at <= NOW())`,
 			[videoId]
 		);
 		return res.rows[0]?.youtube_id ?? null;
@@ -624,15 +690,25 @@ class PlaylistStore {
 	 * it is locked, and locked ones carry no video address. Admins see
 	 * everything unlocked. Also returns the featured video's id.
 	 */
-	/** hasPass: a Series Pass unlocks every playlist */
-	async forStudent(userId, isAdmin = false, hasPass = false) {
+	/**
+	 * pass: what the Series Pass unlocks, from MembershipStore.playlistAccess:
+	 * { all } (yearly), or (monthly) every playlist that isn't a Series',
+	 * the picked Series' playlist in full and, for a
+	 * Series the member left, the videos released before they switched (kept:
+	 * Series id -> time); null without a Pass.
+	 * articlesOpen: Series Pass articles readable (a Pass, or the free period).
+	 */
+	async forStudent(userId, isAdmin = false, pass = null, articlesOpen = !!pass) {
 		await this.syncSeries();
 		const playlists = (
 			await this.pool.query(
 				`SELECT p.id, p.title, p.description, p.free_count, p.updated_at, p.invites_enabled,
-				        (u.user_id IS NOT NULL) AS unlocked,
+				        (u.user_id IS NOT NULL
+				         OR EXISTS (SELECT 1 FROM user_courses uc WHERE uc.user_id = $1 AND uc.course_id = c.id AND c.is_published
+				                    AND uc.is_active AND NOT COALESCE(uc.granted_by_membership, false))) AS unlocked,
 				        CASE WHEN c.is_published THEN c.id END AS series_id,
-				        CASE WHEN c.is_published THEN c.title END AS series_title
+				        CASE WHEN c.is_published THEN c.title END AS series_title,
+				        (c.is_published AND c.is_current) AS series_current
 				 FROM playlists p
 				 LEFT JOIN playlist_unlocks u ON u.playlist_id = p.id AND u.user_id = $1
 				 LEFT JOIN courses c ON c.id = p.course_id
@@ -643,13 +719,25 @@ class PlaylistStore {
 		).rows;
 		if (!playlists.length) return { playlists: [], featured_video_id: null };
 
-		const videos = (
+		const allVideos = (
 			await this.pool.query(
-				`SELECT id, playlist_id, title, description, source, youtube_id, private_id, private_format, thumb_offset, is_featured, link_url, link_label, created_at
+				`SELECT id, playlist_id, title, description, source, youtube_id, private_id, private_format, thumb_offset, is_featured, link_url, link_label,
+				        COALESCE(publish_at, created_at) AS created_at, (publish_at IS NOT NULL AND publish_at > NOW()) AS scheduled,
+				        (SELECT COALESCE(l.publish_at, l.created_at) FROM lessons l WHERE l.id = playlist_videos.lesson_id) AS lesson_released_at
 				 FROM playlist_videos WHERE playlist_id = ANY($1) ORDER BY playlist_id, position, id`,
 				[playlists.map((p) => p.id)]
 			)
 		).rows;
+		// A video scheduled for later isn't shown yet; an article placed after
+		// it shows after the video before it
+		const videos = allVideos.filter((v) => !v.scheduled);
+		const shownBefore = new Map();
+		let last = { playlist: null, id: null };
+		for (const v of allVideos) {
+			if (v.playlist_id !== last.playlist) last = { playlist: v.playlist_id, id: null };
+			if (v.scheduled) shownBefore.set(v.id, last.id);
+			else last.id = v.id;
+		}
 
 		// Articles placed in these playlists (published ones), each after a video or at the start
 		const articles = (
@@ -665,11 +753,16 @@ class PlaylistStore {
 
 		let featured = null;
 		const result = playlists.map((p) => {
-			const unlocked = isAdmin || hasPass || p.unlocked;
+			// Any Pass opens a playlist that isn't (yet) a published Series; a Series' playlist follows the monthly pick
+			const unlocked =
+				isAdmin || !!pass?.all || (!!pass && !p.series_id) || (!!pass?.series && p.series_id === pass.series) || p.unlocked;
+			// A Series they switched away from: what came out before the switch stays open
+			const keptUntil = !unlocked && p.series_id ? pass?.kept?.get(p.series_id) : null;
 			const list = videos
 				.filter((v) => v.playlist_id === p.id)
 				.map((v, i) => {
-					const locked = !unlocked && i >= p.free_count;
+					const kept = !!keptUntil && new Date(v.lesson_released_at || v.created_at) <= keptUntil;
+					const locked = !unlocked && !kept && i >= p.free_count;
 					if (v.is_featured) featured = v.id;
 					return {
 						id: v.id,
@@ -696,11 +789,14 @@ class PlaylistStore {
 				locked_count: list.filter((v) => v.locked).length,
 				// After the free videos: invite a friend (true), or a preview of the Series Pass (false)
 				invites: !!p.invites_enabled,
-				series: p.series_id ? { id: p.series_id, title: p.series_title } : null,
+				series: p.series_id ? { id: p.series_id, title: p.series_title, is_current: !!p.series_current } : null,
 				videos: list,
 				articles: articles
 					.filter((a) => a.playlist_id === p.id)
-					.map(({ playlist_id: _p, ...a }) => ({ ...a, locked: a.visibility === 'series_pass' && !(isAdmin || hasPass) })),
+					.map(({ playlist_id: _p, ...a }) => ({
+						...a,
+						after_video_id: shownBefore.has(a.after_video_id) ? shownBefore.get(a.after_video_id) : a.after_video_id,
+						locked: a.visibility === 'series_pass' && !(isAdmin || articlesOpen) })),
 			};
 		});
 		return { playlists: result, featured_video_id: featured };

@@ -77,9 +77,13 @@ const playlists_route = (app) => {
 	/** GET /playlists — published playlists with each video's locked state, and the featured video */
 	app.get('/playlists', authenticationToken, async (req, res) => {
 		try {
-			// A Series Pass unlocks every playlist (no invite needed)
-			const hasPass = !req.user.is_admin && (await new MembershipStore(pool).hasAccess(req.user.id));
-			const data = await store.forStudent(req.user.id, !!req.user.is_admin, hasPass);
+			// The Series Pass unlocks playlists: yearly every one; monthly those that aren't a Series' and the picked Series' (plus what came out before they left an earlier pick)
+			const members = new MembershipStore(pool);
+			const hasPass = !req.user.is_admin && (await members.hasAccess(req.user.id));
+			const pass = hasPass ? await members.playlistAccess(req.user.id) : null;
+			// Series Pass articles also open during the free period
+			const articlesOpen = hasPass || (!req.user.is_admin && (await new MembershipStore(pool).seriesArticlesOpen(req.user.id)));
+			const data = await store.forStudent(req.user.id, !!req.user.is_admin, pass, articlesOpen);
 			data.has_pass = hasPass;
 			const pending = await store.pendingInvites(req.user.id);
 			data.playlists = data.playlists.map((p) => ({ ...p, pending_invites: pending[p.id] || 0 }));
@@ -308,6 +312,28 @@ const playlists_route = (app) => {
 			return res.status(201).json(await store.toSeries(id, courseId));
 		} catch (err) {
 			return fail(res, err, 'start the Series from the playlist');
+		}
+	});
+
+	/** POST /admin/playlists/:id/make-series: "Turn into a Series" -> { course_id, module_id, lessons } */
+	app.post('/admin/playlists/:id/make-series', authenticationToken, requireAdmin, async (req, res) => {
+		const id = idParam(req, res);
+		if (id == null) return;
+		try {
+			return res.status(201).json(await store.makeSeries(id));
+		} catch (err) {
+			return fail(res, err, 'turn the playlist into a Series');
+		}
+	});
+
+	/** POST /admin/courses/:id/playlist: "Make a playlist" from a Series (a draft that follows it) */
+	app.post('/admin/courses/:id/playlist', authenticationToken, requireAdmin, async (req, res) => {
+		const id = idParam(req, res);
+		if (id == null) return;
+		try {
+			return res.status(201).json(await store.makeForSeries(id));
+		} catch (err) {
+			return fail(res, err, 'make the playlist');
 		}
 	});
 

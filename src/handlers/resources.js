@@ -27,16 +27,20 @@ const resources_route = (app) => {
 	 * hide it too, but only in the browser: the API used to send whole books
 	 * to anyone.
 	 */
+	// Paid material: an add-on, or anything with a price (in case an item is
+	// priced but wasn't marked as an add-on)
+	const isPaid = (r) => Boolean(r && (r.is_add_on || Number(r.price) > 0));
+
 	const lockPaidContent = async (req, resources) => {
 		// Series Pass: paid ebooks are read online (whole on yearly, the first
 		// chapters on monthly) through GET /ebooks/:id/read, never in a list
 		const list = resources || [];
 		const plan =
-			req.user?.id && !req.user.is_admin && list.some((r) => r.is_add_on && r.type === 'manual')
+			req.user?.id && !req.user.is_admin && list.some((r) => isPaid(r) && r.type === 'manual')
 				? await new MembershipStore(pool).planWithAccess(req.user.id)
 				: null;
 		return list.map((r) => {
-			if (!r.is_add_on || req.user?.is_admin) return r;
+			if (!isPaid(r) || req.user?.is_admin) return r;
 			const hasAccess = Boolean(r.user_has_access ?? r.user_has_purchased);
 			if (hasAccess) return r;
 			return {
@@ -85,7 +89,7 @@ const resources_route = (app) => {
 			}
 
 			// Check access for add-on resources
-			if (resource.is_add_on && !req.user?.is_admin) {
+			if (isPaid(resource) && !req.user?.is_admin) {
 				if (!userId) {
 					// Return limited info for unauthenticated users
 					return res.status(200).json({
