@@ -13,6 +13,7 @@ const {
 } = require('../middleware/auth');
 const { UserStore } = require('../models/user');
 const { MembershipStore, lessonClosed } = require('../models/membership');
+const { GuidedFeedbackStore } = require('../models/guidedFeedback');
 const { syncSharedArticle } = require('../utilis/sharedArticles');
 const {
 	prepareLessonVideoLater,
@@ -122,6 +123,20 @@ const courses_route = (app) => {
 		};
 	};
 
+	/**
+	 * Guided feedback that blocks progress ("Block course progression"), reached
+	 * and not given: { trigger_percentage, done: completed lesson ids }, or null
+	 */
+	const pendingFeedback = async (pool, userId, courseId) => {
+		const store = new GuidedFeedbackStore(pool);
+		const trigger = await store.pendingBlocking(userId, courseId);
+		return trigger ? { trigger_percentage: trigger.trigger_percentage, done: await store.completedLessonIds(userId, courseId) } : null;
+	};
+
+	/** While that feedback is pending, lessons not done yet stay outlines */
+	const lockForFeedback = (fb, l) =>
+		!fb || !l || l.locked || fb.done.has(l.id) ? l : { ...hideContent(l), locked: true, feedback_required: true };
+
 	const lessonsForViewer = async (req, courseId, lessons) => {
 		const allowed =
 			req.user?.is_admin ||
@@ -129,7 +144,8 @@ const courses_route = (app) => {
 		if (!allowed) return (lessons || []).map((l) => hideContent(lockClosed(null, l)));
 		if (req.user?.is_admin) return lessons;
 		const gate = await new MembershipStore(req.app.locals.pool).lessonGate(req.user.id, courseId);
-		const visible = (lessons || []).map((l) => lockClosed(gate, l));
+		const fb = await pendingFeedback(req.app.locals.pool, req.user.id, courseId);
+		const visible = (lessons || []).map((l) => lockForFeedback(fb, lockClosed(gate, l)));
 		const linked = await withPlayLinks(req.app.locals.pool, visible.filter((l) => l && !l.locked));
 		const byId = new Map(linked.map((l) => [l.id, l]));
 		return visible.map((l) => (l && byId.has(l.id) ? byId.get(l.id) : l));
@@ -180,11 +196,14 @@ const courses_route = (app) => {
 				// Closed lessons stay outlines: scheduled, not released by the
 				// monthly Pass yet, or new since they left this Series
 				const gate = await new MembershipStore(req.app.locals.pool).lessonGate(req.user.id, courseId);
+				// Guided feedback that blocks progress: lessons not done yet wait for it
+				const fb = await pendingFeedback(req.app.locals.pool, req.user.id, courseId);
 				course.modules = course.modules.map((module) => ({
 					...module,
 					...(gate.open && !gate.open.has(module.id) && { locked: true }),
-					lessons: (module.lessons || []).map((l) => lockClosed(gate, l)),
+					lessons: (module.lessons || []).map((l) => lockForFeedback(fb, lockClosed(gate, l))),
 				}));
+				if (fb) course.feedback_required = { trigger_percentage: fb.trigger_percentage };
 				if (gate.open) course.membership_modules = gate.open.size;
 				// Students play lesson videos through expiring links to private copies
 				const linked = await withPlayLinks(
@@ -1141,6 +1160,28 @@ const courses_route = (app) => {
 			if (why === 'scheduled') return res.status(403).json({ error: 'This lesson opens later.' });
 			if (why === 'module') return res.status(403).json({ error: 'This lesson opens later with your Series Pass.' });
 			if (why === 'switched') return res.status(403).json({ error: 'This lesson came out after you switched Series. Pick this Series again to open it.' });
+			req.lessonCourseId = lesson.course_id;
+			return next();
+		} catch (err) {
+			return next(err);
+		}
+	};
+
+	/**
+	 * Completing a lesson or submitting a quiz: refused while guided feedback
+	 * that blocks progress is pending, for lessons not done yet (after
+	 * releasedLessonOnly, which finds the lesson's course)
+	 */
+	const feedbackGate = async (req, res, next) => {
+		try {
+			if (req.user?.is_admin || !req.lessonCourseId) return next();
+			const fb = await pendingFeedback(pool, req.user.id, req.lessonCourseId);
+			if (fb && !fb.done.has(parseInt(req.params.lessonId))) {
+				return res.status(403).json({
+					error: 'Please share your course feedback to continue.',
+					feedback_required: { trigger_percentage: fb.trigger_percentage },
+				});
+			}
 			return next();
 		} catch (err) {
 			return next(err);
@@ -1152,6 +1193,7 @@ const courses_route = (app) => {
 		'/lessons/:lessonId/complete',
 		authenticationToken,
 		releasedLessonOnly,
+		feedbackGate,
 		markLessonComplete
 	);
 	app.put(
@@ -1175,7 +1217,7 @@ const courses_route = (app) => {
 		normalizeLessonOrder
 	);
 
-	app.post('/lessons/:lessonId/submit-quiz', authenticationToken, releasedLessonOnly, submitQuiz);
+	app.post('/lessons/:lessonId/submit-quiz', authenticationToken, releasedLessonOnly, feedbackGate, submitQuiz);
 	app.get(
 		'/lessons/:lessonId/quiz-responses',
 		authenticationToken,

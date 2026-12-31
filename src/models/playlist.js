@@ -721,7 +721,7 @@ class PlaylistStore {
 
 		const allVideos = (
 			await this.pool.query(
-				`SELECT id, playlist_id, title, description, source, youtube_id, private_id, private_format, thumb_offset, is_featured, link_url, link_label,
+				`SELECT id, playlist_id, lesson_id, title, description, source, youtube_id, private_id, private_format, thumb_offset, is_featured, link_url, link_label,
 				        COALESCE(publish_at, created_at) AS created_at, (publish_at IS NOT NULL AND publish_at > NOW()) AS scheduled,
 				        (SELECT COALESCE(l.publish_at, l.created_at) FROM lessons l WHERE l.id = playlist_videos.lesson_id) AS lesson_released_at
 				 FROM playlist_videos WHERE playlist_id = ANY($1) ORDER BY playlist_id, position, id`,
@@ -751,6 +751,17 @@ class PlaylistStore {
 			)
 		).rows;
 
+		// Guided feedback that blocks progress, pending in a Series: its videos
+		// past the free ones wait for it, except lessons already done
+		const feedback = new Map();
+		if (!isAdmin && userId) {
+			const { GuidedFeedbackStore } = require('./guidedFeedback');
+			const fbStore = new GuidedFeedbackStore(this.pool);
+			for (const id of new Set(playlists.map((p) => p.series_id).filter(Boolean))) {
+				if (await fbStore.pendingBlocking(userId, id)) feedback.set(id, await fbStore.completedLessonIds(userId, id));
+			}
+		}
+
 		let featured = null;
 		const result = playlists.map((p) => {
 			// Any Pass opens a playlist that isn't (yet) a published Series; a Series' playlist follows the monthly pick
@@ -762,7 +773,9 @@ class PlaylistStore {
 				.filter((v) => v.playlist_id === p.id)
 				.map((v, i) => {
 					const kept = !!keptUntil && new Date(v.lesson_released_at || v.created_at) <= keptUntil;
-					const locked = !unlocked && !kept && i >= p.free_count;
+					const waiting = feedback.get(p.series_id);
+					const feedbackRequired = !!waiting && i >= p.free_count && !(v.lesson_id && waiting.has(v.lesson_id));
+					const locked = (!unlocked && !kept && i >= p.free_count) || feedbackRequired;
 					if (v.is_featured) featured = v.id;
 					return {
 						id: v.id,
@@ -777,6 +790,7 @@ class PlaylistStore {
 						poster_url: !locked && v.source === 'cloudinary' ? stillUrl(v.private_id, 1280, v.thumb_offset) : null,
 						thumbnail_url: thumbnailFor(v, locked),
 						locked,
+						...(feedbackRequired && { feedback_required: true }),
 						created_at: v.created_at,
 					};
 				});

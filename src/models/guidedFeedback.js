@@ -420,6 +420,48 @@ class GuidedFeedbackStore {
 	}
 
 	/**
+	 * The hard gate: the lowest blocking trigger ("Block course progression")
+	 * the student has reached (by lessons completed out of all the course's
+	 * lessons) without finishing its feedback, or null. While one is pending
+	 * they can't open or complete lessons they haven't done.
+	 */
+	async pendingBlocking(userId, courseId) {
+		const res = await this.pool.query(
+			`WITH p AS (
+				SELECT COUNT(l.id) AS total, COUNT(ulp.id) FILTER (WHERE ulp.completed) AS done
+				FROM modules m
+				JOIN lessons l ON l.module_id = m.id
+				LEFT JOIN user_lesson_progress ulp ON ulp.lesson_id = l.id AND ulp.user_id = $1
+				WHERE m.course_id = $2
+			)
+			SELECT t.id, t.trigger_percentage
+			FROM course_feedback_triggers t, p
+			WHERE t.course_id = $2 AND t.is_active = true AND t.is_blocking = true AND p.total > 0
+				AND t.trigger_percentage <= ROUND(p.done * 100.0 / p.total)
+				AND NOT EXISTS (
+					SELECT 1 FROM reviews r
+					WHERE r.user_id = $1 AND r.course_id = $2 AND r.is_guided_feedback = true
+						AND r.triggered_at_percentage = t.trigger_percentage AND r.feedback_completed_at IS NOT NULL
+				)
+			ORDER BY t.trigger_percentage ASC
+			LIMIT 1`,
+			[userId, courseId]
+		);
+		return res.rows[0] || null;
+	}
+
+	/** Lesson ids the student has completed in a course */
+	async completedLessonIds(userId, courseId) {
+		const res = await this.pool.query(
+			`SELECT ulp.lesson_id FROM user_lesson_progress ulp
+			 JOIN lessons l ON l.id = ulp.lesson_id JOIN modules m ON m.id = l.module_id
+			 WHERE ulp.user_id = $1 AND m.course_id = $2 AND ulp.completed = true`,
+			[userId, courseId]
+		);
+		return new Set(res.rows.map((r) => r.lesson_id));
+	}
+
+	/**
 	 * Check if user has completed required feedback to continue
 	 */
 	async canUserProgress(userId, courseId, currentProgress) {
@@ -617,7 +659,8 @@ function validateTrigger(triggerData) {
 function validateResponse(responseData) {
 	const responseSchema = Joi.object({
 		question_id: Joi.number().integer().positive().required(),
-		response_text: Joi.string().min(10).max(2000).allow('', null),
+		// Length is checked on the visible text (answers may be formatted HTML)
+		response_text: Joi.string().max(20000).allow('', null),
 		response_boolean: Joi.boolean().allow(null),
 	}).xor('response_text', 'response_boolean'); // Must have one or the other
 

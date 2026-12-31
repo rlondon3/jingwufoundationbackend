@@ -7,6 +7,7 @@ const {
 	validateResponse,
 } = require('../models/guidedFeedback');
 const { authenticationToken, requireAdmin } = require('../middleware/auth');
+const { cleanMemberText, richTextLength } = require('../utilis/richText');
 
 /**
  * Guided Feedback Handlers - All business logic for guided feedback operations
@@ -104,7 +105,7 @@ const submitFeedbackResponses = async (req, res) => {
 		const reviewId = parseInt(req.params.reviewId);
 		const { responses, rating } = req.body;
 
-		if (!Array.isArray(responses) || responses.length === 0) {
+		if (!Array.isArray(responses)) {
 			return res.status(400).json({ error: 'Responses array required' });
 		}
 
@@ -126,8 +127,45 @@ const submitFeedbackResponses = async (req, res) => {
 		if (!(await ownsReview(req.app.locals.pool, reviewId, req.user))) {
 			return res.status(404).json({ error: 'Review not found' });
 		}
-		const store = new GuidedFeedbackStore(req.app.locals.pool);
-		await store.submitFeedbackResponses(reviewId, responses, rating);
+		const pool = req.app.locals.pool;
+		const review = (await pool.query('SELECT course_id, feedback_completed_at FROM reviews WHERE id = $1', [reviewId])).rows[0];
+		if (review.feedback_completed_at) {
+			return res.status(409).json({ error: 'This feedback was already sent. Thank you.' });
+		}
+		// The feedback opens the course again, so it has to be real: a rating,
+		// and an answer to every required question of this course
+		if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+			return res.status(400).json({ error: 'Please rate the course (1 to 5 stars).' });
+		}
+		const questions = (
+			await pool.query(
+				'SELECT id, question_text, question_type, is_required FROM course_feedback_questions WHERE course_id = $1 AND is_active = true',
+				[review.course_id]
+			)
+		).rows;
+		const byId = new Map(questions.map((q) => [q.id, q]));
+		const cleaned = [];
+		for (const r of responses) {
+			const q = byId.get(Number(r.question_id));
+			if (!q) return res.status(400).json({ error: 'That question is not part of this course.' });
+			if (q.question_type === 'text') {
+				const text = cleanMemberText(r.response_text);
+				const length = richTextLength(text);
+				if (length && length < 10) {
+					return res.status(400).json({ error: `Please write at least 10 characters for: "${q.question_text}"` });
+				}
+				if (length > 2000) {
+					return res.status(400).json({ error: `Please keep your answer under 2,000 characters for: "${q.question_text}"` });
+				}
+				if (length) cleaned.push({ question_id: q.id, response_text: text });
+			} else if (typeof r.response_boolean === 'boolean') {
+				cleaned.push({ question_id: q.id, response_boolean: r.response_boolean });
+			}
+		}
+		const missing = questions.find((q) => q.is_required && !cleaned.some((c) => c.question_id === q.id));
+		if (missing) return res.status(400).json({ error: `Please answer: "${missing.question_text}"` });
+		const store = new GuidedFeedbackStore(pool);
+		await store.submitFeedbackResponses(reviewId, cleaned, rating);
 
 		return res.status(200).json({
 			message: 'Feedback responses submitted successfully',

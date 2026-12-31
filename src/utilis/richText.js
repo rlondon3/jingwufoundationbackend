@@ -61,4 +61,18 @@ const richTextLength = (html) =>
 		.replace(/\s+/g, ' ')
 		.trim().length;
 
-module.exports = { cleanRichText, isEmptyRichText, richTextLength };
+/**
+ * Text members write (feedback answers): basic formatting only. No links,
+ * images, embeds, tables or attributes, since admins may publish it.
+ * Plain text (no tags) is kept as is; RichContent shows it as paragraphs.
+ */
+const cleanMemberText = (text) => {
+	const t = String(text || '');
+	if (!/<[a-z][\s\S]*>/i.test(t)) return t.trim();
+	return sanitizeHtml(t, {
+		allowedTags: ['p', 'br', 'strong', 'b', 'em', 'i', 'u', 's', 'ul', 'ol', 'li', 'blockquote'],
+		allowedAttributes: {},
+	}).trim();
+};
+
+module.exports = { cleanRichText, isEmptyRichText, richTextLength, cleanMemberText };
