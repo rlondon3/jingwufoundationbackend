@@ -64,6 +64,7 @@ const renderTermsUpdate = (firstName) => {
       ${p(`We have updated the Terms of Service for the Jing Wu Foundation e-learning platform. The new Terms take effect on <strong>${date}</strong>.`)}
       ${p('The update adds a Feedback section. Comments, messages, reviews and suggestions you send us about the platform, courses or publications may be published, including in our advertising and promotion, together with your first name, last initial, art and years of training.')}
       ${p('Feedback you sent before you agree to the new Terms is not covered.')}
+      ${p('It also adds a Series Pass section and updates the payment terms: payments are processed through Stripe or PayPal, all payments are final, including subscription payments, and subscriptions renew automatically until you cancel.')}
       ${p('The next time you sign in, you will be asked to confirm your name, art and years of training and to agree to the new Terms.')}
       ${button(url, 'Sign in')}
       ${p(SIGN_OFF)}`;
@@ -75,6 +76,8 @@ const renderTermsUpdate = (firstName) => {
 		'The update adds a Feedback section. Comments, messages, reviews and suggestions you send us about the platform, courses or publications may be published, including in our advertising and promotion, together with your first name, last initial, art and years of training.',
 		'',
 		'Feedback you sent before you agree to the new Terms is not covered.',
+		'',
+		'It also adds a Series Pass section and updates the payment terms: payments are processed through Stripe or PayPal, all payments are final, including subscription payments, and subscriptions renew automatically until you cancel.',
 		'',
 		'The next time you sign in, you will be asked to confirm your name, art and years of training and to agree to the new Terms.',
 		'',
