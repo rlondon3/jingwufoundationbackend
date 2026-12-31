@@ -561,7 +561,7 @@ const users_route = (app) => {
 
 	const enrollInCourse = async (req, res) => {
 		const { id: userId, courseId } = req.params;
-		const { startDate } = req.body;
+		const { startDate } = req.body || {};
 
 		try {
 			// Self-enrollment is for free, published courses only. Paid courses
@@ -569,12 +569,15 @@ const users_route = (app) => {
 			// (or this one) to enroll anyone.
 			if (!req.user?.is_admin) {
 				const offered = await req.app.locals.pool.query(
-					'SELECT is_published, regular_price FROM courses WHERE id = $1',
+					'SELECT is_published, regular_price, is_series FROM courses WHERE id = $1',
 					[parseInt(courseId)]
 				);
 				const course = offered.rows[0];
 				if (!course || !course.is_published) {
 					return res.status(404).json({ error: 'Course not found' });
+				}
+				if (course.is_series) {
+					return res.status(402).json({ error: 'A Series opens with the Series Pass' });
 				}
 				if (Number(course.regular_price) > 0) {
 					return res

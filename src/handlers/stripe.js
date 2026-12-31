@@ -545,6 +545,12 @@ const createCheckout = async (req, res) => {
 			});
 		}
 
+		// A Stripe price chosen by the page would charge its amount for whatever
+		// course or ebook the page names: the site never sends one
+		if (price_id) {
+			return res.status(400).json({ error: 'Choose what to buy from the site' });
+		}
+
 		// Charge the database price, never the one the page sent. Only
 		// published courses (not drafts or Coming soon) and published, paid
 		// resources can be bought.

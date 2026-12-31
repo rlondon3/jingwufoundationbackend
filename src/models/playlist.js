@@ -521,8 +521,9 @@ class PlaylistStore {
 	/**
 	 * "Turn into a Series" (a weekly playlist that has become a Series): a new
 	 * Series, unpublished and marked "Now teaching", made from the playlist
-	 * with toSeries. Its details (category, instructor, level, price...) start
-	 * as the latest Series'; the admin reviews them before publishing.
+	 * with toSeries. Its details (category, instructor, level, image) start as
+	 * the latest Series'; the admin reviews them before publishing. A Series
+	 * has no price of its own (it opens with the Series Pass).
 	 */
 	async makeSeries(playlistId) {
 		const p = (await this.pool.query('SELECT id, title, description, course_id FROM playlists WHERE id = $1', [playlistId])).rows[0];
@@ -533,7 +534,7 @@ class PlaylistStore {
 				`INSERT INTO courses (title, description, category, instructor_name, skill_level, language, estimated_hours,
 				                      regular_price, thumbnail_url, is_series, is_published, is_current)
 				 SELECT $1, $2, COALESCE(s.category, 'Martial Arts'), COALESCE(s.instructor_name, ''), COALESCE(s.skill_level, 'Beginner'),
-				        COALESCE(s.language, 'English'), COALESCE(s.estimated_hours, 0), COALESCE(s.regular_price, 0), s.thumbnail_url,
+				        COALESCE(s.language, 'English'), COALESCE(s.estimated_hours, 0), 0, s.thumbnail_url,
 				        TRUE, FALSE, TRUE
 				 FROM (SELECT 1) one
 				 LEFT JOIN LATERAL (SELECT * FROM courses WHERE is_series ORDER BY created_at DESC, id DESC LIMIT 1) s ON TRUE
