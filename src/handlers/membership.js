@@ -4,6 +4,7 @@ const { StripeCustomerStore } = require('../models/stripe');
 const { authenticationToken, requireAdmin, optionalAuth } = require('../middleware/auth');
 const { PAYPAL_BASE_URL, getPayPalAccessToken, getPayPalSubscription } = require('../utilis/paypalApi');
 const { sendMail } = require('../utilis/mailer');
+const { renewalTerms, recordConsent, sendConfirmation, sendReminders } = require('../utilis/membershipRenewal');
 
 /**
  * Series membership: join (Stripe or PayPal), confirm on return, cancel,
@@ -134,6 +135,8 @@ const endMonthlyForYearly = async (pool, userId) => {
 /** Record a Pass; a yearly one stops the member's monthly Pass */
 const afterRecord = async (pool, row) => {
 	if (row?.plan === 'yearly' && row.status === 'active') await endMonthlyForYearly(pool, row.user_id);
+	// The confirmation with the renewal terms, once the Pass is paid
+	await sendConfirmation(pool, row).catch((err) => console.error('Membership confirmation email failed:', err.message));
 	return row;
 };
 
@@ -340,6 +343,8 @@ const membership_route = (app) => {
 				.then(() => store.syncAll())
 				// Shared articles of lessons that opened this hour get their text
 				.then(() => require('../utilis/sharedArticles').syncOpenedArticles(pool))
+				// Renewal reminders: before each yearly renewal, once a year for monthly
+				.then(() => sendReminders(pool))
 				.catch((err) => console.error('Membership sweep failed:', err.message));
 		setTimeout(sweep, 60 * 1000).unref();
 		setInterval(sweep, 60 * 60 * 1000).unref();
@@ -357,6 +362,11 @@ const membership_route = (app) => {
 				yearly_available: settings.yearly_available,
 				yearly_price_cents: settings.yearly_price_cents,
 				yearly_on_courses: settings.yearly_available && settings.yearly_on_courses,
+				// Shown next to the Join buttons, word for word what a member agrees to
+				renewal_terms: {
+					monthly: settings.price_cents > 0 ? renewalTerms('monthly', settings.price_cents) : null,
+					yearly: settings.yearly_price_cents > 0 ? renewalTerms('yearly', settings.yearly_price_cents) : null,
+				},
 				membership: m,
 				// Monthly: the course they chose (a module a month) and switches left
 				courses: m?.has_access && m.plan === 'monthly' ? await store.courseChoices(req.user.id) : null,
@@ -392,6 +402,11 @@ const membership_route = (app) => {
 			}
 			const user = (await pool.query('SELECT id, name, email FROM users WHERE id = $1', [req.user.id])).rows[0];
 			if (!user) throw new MembershipError('Account not found', 404);
+			// Agreed to the automatic renewal terms shown with the Join buttons; the agreement is kept
+			if (req.body?.renewal_consent !== true) {
+				throw new MembershipError('Please agree to the automatic renewal terms first.');
+			}
+			await recordConsent(pool, { user, plan: yearly ? 'yearly' : 'monthly', priceCents, provider, ip: req.ip });
 
 			if (provider === 'stripe') {
 				const customers = new StripeCustomerStore(pool);
