@@ -1,7 +1,7 @@
 const crypto = require('crypto');
 const Joi = require('joi');
 const { parseYouTubeId, parseCloudinaryVideoUrl } = require('./media');
-const { makePrivate, destroyPrivate, playUrl, stillUrl } = require('../utilis/cloudinaryPrivate');
+const { makePrivate, destroyPrivate, playUrl, linkHours, stillUrl } = require('../utilis/cloudinaryPrivate');
 const { deleteOriginalIfUnused } = require('../utilis/cloudinaryOriginals');
 const { withTransaction } = require('../utilis/db');
 
@@ -757,7 +757,8 @@ class PlaylistStore {
 			await this.pool.query(
 				`SELECT id, playlist_id, lesson_id, title, description, source, youtube_id, private_id, private_format, thumb_offset, is_featured, link_url, link_label,
 				        COALESCE(publish_at, created_at) AS created_at, (publish_at IS NOT NULL AND publish_at > NOW()) AS scheduled,
-				        (SELECT COALESCE(l.publish_at, l.created_at) FROM lessons l WHERE l.id = playlist_videos.lesson_id) AS lesson_released_at
+				        (SELECT COALESCE(l.publish_at, l.created_at) FROM lessons l WHERE l.id = playlist_videos.lesson_id) AS lesson_released_at,
+				        COALESCE(duration, (SELECT l.private_duration FROM lessons l WHERE l.id = playlist_videos.lesson_id)) AS length
 				 FROM playlist_videos WHERE playlist_id = ANY($1) ORDER BY playlist_id, position, id`,
 				[playlists.map((p) => p.id)]
 			)
@@ -820,7 +821,7 @@ class PlaylistStore {
 						link_label: v.link_label,
 						source: v.source,
 						youtube_id: locked ? null : v.youtube_id,
-						play_url: !locked && v.source === 'cloudinary' ? playUrl(v.private_id, v.private_format) : null,
+						play_url: !locked && v.source === 'cloudinary' ? playUrl(v.private_id, v.private_format, linkHours(v.length)) : null,
 						poster_url: !locked && v.source === 'cloudinary' ? stillUrl(v.private_id, 1280, v.thumb_offset) : null,
 						thumbnail_url: thumbnailFor(v, locked),
 						locked,

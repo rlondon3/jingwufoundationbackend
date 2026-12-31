@@ -85,7 +85,8 @@ const makePrivate = async (publicUrl, { move, folder }) => {
 	const optimized = publicUrl.replace('/video/upload/', '/video/upload/q_auto,vc_h264/').replace(/\.[a-z0-9]+$/i, '.mp4');
 	let result;
 	try {
-		result = await callApi('upload', { file: optimized, public_id: target, type: 'authenticated' }, 600000);
+		// Converted on the fly: already web-ready
+		result = await callApi('upload', { file: optimized, public_id: `${target}_web`, type: 'authenticated' }, 600000);
 	} catch (err) {
 		console.warn(`Optimized copy of ${publicId} failed (${err.message}); copying the original`);
 		result = await callApi('upload', { file: publicUrl, public_id: target, type: 'authenticated' }, 600000);
@@ -104,11 +105,26 @@ const destroyPublic = (publicId) => callApi('destroy', { public_id: publicId, ty
 const destroyPrivate = (privateId) =>
 	callApi('destroy', { public_id: privateId, type: 'authenticated', invalidate: 'true' });
 
-/** A play link for <video>, good for `hours` (supports seeking) */
-const playUrl = (privateId, format, hours = 6) => {
+/**
+ * A play link for <video> (supports seeking), good for `hours`: 20 minutes by
+ * default, so a shared link soon stops working. The players fetch a fresh one
+ * when it runs out (GET /lessons/:id/play-url, /playlist-videos/:id/play-url).
+ */
+/**
+ * How long a play link lasts for a video `seconds` long: 1.5 times its length
+ * plus 2 minutes, at least 5 minutes and at most 3 hours (20 minutes when the
+ * length isn't known). Pausing past it is fine: the player gets a fresh link.
+ */
+const linkHours = (seconds) => {
+	const s = Number(seconds);
+	if (!(s > 0)) return 1 / 3;
+	return Math.min(3 * 3600, Math.max(5 * 60, s * 1.5 + 120)) / 3600;
+};
+
+const playUrl = (privateId, format, hours = 1 / 3) => {
 	const { cloud, key, secret } = env();
 	const timestamp = Math.floor(Date.now() / 1000);
-	const params = { public_id: privateId, format, type: 'authenticated', timestamp, expires_at: timestamp + hours * 3600 };
+	const params = { public_id: privateId, format, type: 'authenticated', timestamp, expires_at: timestamp + Math.round(hours * 3600) };
 	return `https://api.cloudinary.com/v1_1/${cloud}/video/download?${new URLSearchParams({
 		...params,
 		api_key: key,
@@ -116,12 +132,10 @@ const playUrl = (privateId, format, hours = 6) => {
 	})}`;
 };
 
-/** A signed still taken `seconds` into the video (2 s by default: the title card) */
-const stillUrl = (privateId, width = 640, seconds = 2) => {
+/** A signed address of one transformation of a private video (a signature covers exactly that transformation) */
+const signedDelivery = (privateId, t, ext) => {
 	const { cloud, secret } = env();
-	const at = Math.max(0, Math.round(Number(seconds ?? 2) * 10) / 10);
-	const t = `so_${at},w_${width},c_limit,q_auto`;
-	const path = `${t}/${privateId}.jpg`;
+	const path = `${t}/${privateId}.${ext}`;
 	const sig = crypto
 		.createHash('sha1')
 		.update(path + secret)
@@ -130,6 +144,53 @@ const stillUrl = (privateId, width = 640, seconds = 2) => {
 		.replace(/\//g, '_')
 		.slice(0, 8);
 	return `https://res.cloudinary.com/${cloud}/video/authenticated/s--${sig}--/${path}`;
+};
+
+/** A signed still taken `seconds` into the video (2 s by default: the title card) */
+const stillUrl = (privateId, width = 640, seconds = 2) => {
+	const at = Math.max(0, Math.round(Number(seconds ?? 2) * 10) / 10);
+	return signedDelivery(privateId, `so_${at},w_${width},c_limit,q_auto`, 'jpg');
+};
+
+/**
+ * Web-ready private copies. A copy of a large original keeps its size and
+ * puts its index at the end, so a browser waits through two slow requests
+ * before playing. Cloudinary converts it in the background (H.264, q_auto,
+ * at most 1080p, index first: a 357 MB lesson became 46 MB), and the result
+ * is saved as its own private video, "<id>_web", still played through
+ * expiring links. The original copy is kept.
+ */
+const WEB = 'q_auto,vc_h264,w_1920,c_limit';
+
+/** A private video's derived (converted) files as Cloudinary lists them */
+const derivedOf = async (privateId) => {
+	const { cloud, key, secret } = env();
+	const res = await fetch(
+		`https://api.cloudinary.com/v1_1/${cloud}/resources/video/authenticated/${privateId.split('/').map(encodeURIComponent).join('/')}`,
+		{ headers: { Authorization: `Basic ${Buffer.from(`${key}:${secret}`).toString('base64')}` }, signal: AbortSignal.timeout(30000) }
+	);
+	const body = await res.json().catch(() => ({}));
+	if (!res.ok) throw new Error(body.error?.message || `Cloudinary lookup failed (${res.status})`);
+	return body.derived || [];
+};
+const isWebReady = (privateId) => /_web$/.test(privateId || '');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const webCopy = async (privateId, { waitMs = 3 * 3600 * 1000, everyMs = 30 * 1000 } = {}) => {
+	if (isWebReady(privateId)) return null;
+	await callApi('explicit', { public_id: privateId, type: 'authenticated', eager: `${WEB}/mp4`, eager_async: 'true' });
+	const url = signedDelivery(privateId, WEB, 'mp4');
+	// Done when Cloudinary lists the converted version among the video's derived files
+	// (asking for the file itself would start a second, on-the-fly conversion)
+	const until = Date.now() + waitMs;
+	for (;;) {
+		const derived = await derivedOf(privateId).catch(() => []);
+		if (derived.some((d) => String(d.transformation || '').startsWith(WEB))) break;
+		if (Date.now() > until) throw new Error('Cloudinary did not finish converting it in time');
+		await sleep(everyMs);
+	}
+	const result = await callApi('upload', { file: url, public_id: `${privateId}_web`, type: 'authenticated', overwrite: 'true' }, 900000);
+	return { privateId: result.public_id, format: result.format || 'mp4', duration: result.duration ?? null };
 };
 
 /**
@@ -156,4 +217,16 @@ const privateVideoInfo = async (privateId) => {
 	return { duration: Number(body.duration) || 0, format: body.format, bytes: body.bytes };
 };
 
-module.exports = { makePrivate, destroyPrivate, destroyPublic, playUrl, stillUrl, parsePublicVideo, signedUpload, privateVideoInfo };
+module.exports = {
+	makePrivate,
+	destroyPrivate,
+	destroyPublic,
+	playUrl,
+	linkHours,
+	stillUrl,
+	parsePublicVideo,
+	signedUpload,
+	privateVideoInfo,
+	webCopy,
+	isWebReady,
+};

@@ -75,6 +75,23 @@ const playlists_route = (app) => {
 	/* ─── Students ─── */
 
 	/** GET /playlists — published playlists with each video's locked state, and the featured video */
+	/** A fresh play link for one video, when the one the player has runs out (same access as GET /playlists) */
+	app.get('/playlist-videos/:id/play-url', authenticationToken, async (req, res) => {
+		const id = idParam(req, res);
+		if (id == null) return;
+		try {
+			const members = new MembershipStore(pool);
+			const hasPass = !req.user.is_admin && (await members.hasAccess(req.user.id));
+			const pass = hasPass ? await members.playlistAccess(req.user.id) : null;
+			const data = await store.forStudent(req.user.id, !!req.user.is_admin, pass, false);
+			const video = data.playlists.flatMap((p) => p.videos).find((v) => v.id === id);
+			if (!video?.play_url) return res.status(403).json({ error: 'This video is not open to you' });
+			return res.status(200).json({ play_url: video.play_url });
+		} catch (err) {
+			return fail(res, err, 'load the video');
+		}
+	});
+
 	app.get('/playlists', authenticationToken, async (req, res) => {
 		try {
 			// The Series Pass unlocks playlists: yearly every one; monthly those that aren't a Series' and the picked Series' (plus what came out before they left an earlier pick)

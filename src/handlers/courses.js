@@ -75,6 +75,8 @@ const publishDueCourses = async (pool) => {
 	return res.rows;
 };
 
+const { playUrl, linkHours } = require('../utilis/cloudinaryPrivate');
+
 const courses_route = (app) => {
 	// Private copies of lesson videos: catch up shortly after start, then hourly
 	if (process.env.NODE_ENV !== 'test') {
@@ -82,6 +84,15 @@ const courses_route = (app) => {
 			prepareAllLessonVideos(app.locals.pool).catch((err) => console.error('Lesson video sweep failed:', err.message));
 		setTimeout(sweep, 90 * 1000).unref();
 		setInterval(sweep, 60 * 60 * 1000).unref();
+	}
+
+	// Large private videos: converted to web-ready copies that start quickly (one at a time)
+	if (process.env.NODE_ENV !== 'test') {
+		const { makeVideosWebReady } = require('../utilis/webVideos');
+		const convert = () =>
+			makeVideosWebReady(app.locals.pool).catch((err) => console.error('Web-ready video sweep failed:', err.message));
+		setTimeout(convert, 3 * 60 * 1000).unref();
+		setInterval(convert, 60 * 60 * 1000).unref();
 	}
 
 	// A Coming soon course (not a Series) with a release date: published automatically at midnight
@@ -1187,6 +1198,24 @@ const courses_route = (app) => {
 			return next(err);
 		}
 	};
+
+	/** A fresh play link for a lesson's video, when the one the player has runs out (same checks as progress) */
+	app.get('/lessons/:lessonId/play-url', authenticationToken, releasedLessonOnly, feedbackGate, async (req, res) => {
+		try {
+			const row = (
+				await pool.query(
+					`SELECT private_id, private_format, private_duration FROM lessons
+					 WHERE id = $1 AND private_id IS NOT NULL AND private_source = content_url`,
+					[parseInt(req.params.lessonId)]
+				)
+			).rows[0];
+			if (!row) return res.status(404).json({ error: 'No private video for this lesson' });
+			return res.status(200).json({ play_url: playUrl(row.private_id, row.private_format, linkHours(row.private_duration)) });
+		} catch (err) {
+			console.error('Lesson play link error:', err.message);
+			return res.status(500).json({ error: 'Could not load the video' });
+		}
+	});
 
 	// Progress routes
 	app.post(

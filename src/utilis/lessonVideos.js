@@ -1,5 +1,5 @@
 const { parseCloudinaryVideoUrl } = require('../models/media');
-const { makePrivate, destroyPrivate, playUrl } = require('./cloudinaryPrivate');
+const { makePrivate, destroyPrivate, playUrl, linkHours } = require('./cloudinaryPrivate');
 const { deleteOriginalIfUnused } = require('./cloudinaryOriginals');
 
 /**
@@ -58,9 +58,9 @@ const prepareLessonVideo = async (pool, lessonId) => {
 		const copy = await makePrivate(source, { move: false, folder: FOLDER });
 		// Only if the video wasn't changed again while copying
 		const saved = await pool.query(
-			`UPDATE lessons SET private_id = $2, private_format = $3, private_source = content_url
+			`UPDATE lessons SET private_id = $2, private_format = $3, private_source = content_url, private_duration = $5
 			 WHERE id = $1 AND content_url = $4`,
-			[lesson.id, copy.privateId, copy.format, lesson.content_url]
+			[lesson.id, copy.privateId, copy.format, lesson.content_url, copy.duration]
 		);
 		await destroyQuietly(saved.rowCount ? [lesson.private_id] : [copy.privateId]);
 		// Students play the copy now: the public upload isn't needed unless used elsewhere
@@ -93,12 +93,12 @@ const withPlayLinks = async (pool, lessons) => {
 	if (!ids.length) return lessons;
 	const rows = (
 		await pool.query(
-			`SELECT id, private_id, private_format FROM lessons
+			`SELECT id, private_id, private_format, private_duration FROM lessons
 			 WHERE id = ANY($1) AND private_id IS NOT NULL AND private_source = content_url`,
 			[ids]
 		)
 	).rows;
-	const links = new Map(rows.map((r) => [r.id, playUrl(r.private_id, r.private_format)]));
+	const links = new Map(rows.map((r) => [r.id, playUrl(r.private_id, r.private_format, linkHours(r.private_duration))]));
 	return lessons.map((l) => (l && links.has(l.id) ? { ...l, content_url: links.get(l.id) } : l));
 };
 
