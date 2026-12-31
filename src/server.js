@@ -278,6 +278,12 @@ feedback_license_route(app);
 syllabi_route(app);
 // Articles, news and newsletters set to go out at a chosen time
 startScheduledPublishing(app.locals.pool);
+// Articles placed after a playlist's free videos are Series Pass only (catches ones placed before the rule)
+if (process.env.NODE_ENV !== 'test') {
+	new (require('./models/playlist').PlaylistStore)(app.locals.pool)
+		.passArticles()
+		.catch((e) => console.error('Playlist article check failed:', e.message));
+}
 subscriptions_route(app);
 coursePreviews_route(app);
 backup_routes(app);

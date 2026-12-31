@@ -1,6 +1,7 @@
 require('dotenv').config();
 const { BlogStore, handleBlogErrors } = require('../models/blog');
 const { MembershipStore } = require('../models/membership');
+const { PlaylistStore } = require('../models/playlist');
 const {
 	SharedArticleError,
 	SHARED_PER_COURSE,
@@ -15,6 +16,7 @@ const {
 const blog_route = (app) => {
 	const pool = app.locals.pool;
 	const store = new BlogStore(pool);
+	const playlists = new PlaylistStore(pool);
 
 	/** The playlist or Series an article is linked to must exist (and a Series must be a Series) */
 	const checkLink = async (post) => {
@@ -28,6 +30,8 @@ const blog_route = (app) => {
 				]);
 				if (!v.rowCount) return 'That video is no longer in the playlist';
 			}
+			// After all the free videos: Series Pass only
+			if (await playlists.articlePastFree(post.linked_playlist_id, post.playlist_after_video_id)) post.visibility = 'series_pass';
 		}
 		if (post.linked_course_id) {
 			const r = await pool.query('SELECT 1 FROM courses WHERE id = $1 AND is_series', [post.linked_course_id]);
@@ -511,7 +515,7 @@ const blog_route = (app) => {
 		try {
 			const [playlists, series] = await Promise.all([
 				pool.query(
-					`SELECT p.id, p.title, p.status = 'published' AS published,
+					`SELECT p.id, p.title, p.status = 'published' AS published, p.free_count,
 					        COALESCE(json_agg(json_build_object('id', v.id, 'title', v.title) ORDER BY v.position, v.id)
 					                 FILTER (WHERE v.id IS NOT NULL), '[]') AS videos
 					 FROM playlists p LEFT JOIN playlist_videos v ON v.playlist_id = p.id

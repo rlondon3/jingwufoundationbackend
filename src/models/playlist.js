@@ -187,6 +187,37 @@ class PlaylistStore {
 			[playlistId, articleId, afterVideoId ?? null]
 		);
 		if (!res.rowCount) throw new PlaylistError('That article is not in this playlist', 404);
+		await this.passArticles(playlistId);
+	}
+
+	/**
+	 * An article placed after all the free videos (at least `free_count` videos
+	 * come before it) is in the paid part of the playlist: Series Pass only.
+	 */
+	async articlePastFree(playlistId, afterVideoId) {
+		const res = await this.pool.query(
+			`SELECT p.free_count,
+			        COALESCE((SELECT r.n FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY position, id) AS n
+			                                   FROM playlist_videos WHERE playlist_id = p.id) r
+			                  WHERE r.id = $2), 0) AS before
+			 FROM playlists p WHERE p.id = $1`,
+			[playlistId, afterVideoId ?? null]
+		);
+		const row = res.rows[0];
+		return !!row && Number(row.before) >= row.free_count;
+	}
+
+	/** Make every article in the paid part of a playlist (all playlists with no id) Series Pass (after a move, reorder or fewer free videos) */
+	async passArticles(playlistId = null) {
+		await this.pool.query(
+			`UPDATE blog_posts b SET visibility = 'series_pass'
+			 FROM playlists p
+			 WHERE ($1::int IS NULL OR p.id = $1) AND b.linked_playlist_id = p.id AND b.visibility <> 'series_pass'
+			   AND COALESCE((SELECT r.n FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY position, id) AS n
+			                                  FROM playlist_videos WHERE playlist_id = p.id) r
+			                 WHERE r.id = b.playlist_after_video_id), 0) >= p.free_count`,
+			[playlistId]
+		);
 	}
 
 	/** Take an article out of the playlist (the article itself is kept) */
@@ -224,6 +255,7 @@ class PlaylistStore {
 			[id, p.title, p.description !== undefined, p.description || null, p.free_count, p.status, p.invites_enabled ?? null]
 		);
 		if (!res.rows[0]) throw new PlaylistError('Playlist not found', 404);
+		if (p.free_count !== undefined) await this.passArticles(id);
 		return res.rows[0];
 	}
 
@@ -456,6 +488,7 @@ class PlaylistStore {
 				]
 			);
 		}
+		await this.passArticles(playlistId); // lessons may have moved
 	}
 
 	/**
@@ -662,6 +695,7 @@ class PlaylistStore {
 		} finally {
 			client.release();
 		}
+		await this.passArticles(playlistId);
 	}
 
 	/** Make one video the featured one (or none, with null) */
@@ -742,7 +776,7 @@ class PlaylistStore {
 		// Articles placed in these playlists (published ones), each after a video or at the start
 		const articles = (
 			await this.pool.query(
-				`SELECT id, title, slug, excerpt, visibility, linked_playlist_id AS playlist_id,
+				`SELECT id, title, slug, excerpt, visibility, banner_image, banner_focus, linked_playlist_id AS playlist_id,
 				        playlist_after_video_id AS after_video_id
 				 FROM blog_posts
 				 WHERE status = 'published' AND linked_playlist_id = ANY($1)
