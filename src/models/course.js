@@ -892,7 +892,12 @@ function validateCourse(course) {
 			.valid('Beginner', 'Intermediate', 'Advanced')
 			.required(),
 		language: Joi.string().default('English'),
-		estimated_hours: Joi.number().positive().required(),
+		// How long it takes: required for a course, optional for a Series (taught week by week)
+		estimated_hours: Joi.when('is_series', {
+			is: true,
+			then: Joi.number().min(0).default(0),
+			otherwise: Joi.number().positive().required(),
+		}),
 		regular_price: Joi.number().min(0).required(),
 		prerequisites: Joi.string().allow(''),
 		learning_objectives: Joi.string().required(),

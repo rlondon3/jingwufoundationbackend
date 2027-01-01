@@ -326,10 +326,22 @@ class UserStore {
 					u.avatar as user_avatar,
 					u.last_login,
 					c.title as course_title,
-					c.description as course_description
+					c.description as course_description,
+					-- What they paid for the course (after any coupon), from Stripe or PayPal; null if not bought
+					paid.amount_paid
 				FROM user_courses uc
 				LEFT JOIN users u ON uc.user_id = u.id
 				LEFT JOIN courses c ON uc.course_id = c.id
+				LEFT JOIN LATERAL (
+					SELECT COALESCE(so.amount_total / 100.0, po.amount_value, o.course_price) AS amount_paid
+					FROM orders o
+					LEFT JOIN stripe_orders so ON so.checkout_session_id = o.stripe_checkout_session_id
+					LEFT JOIN paypal_orders po ON po.paypal_order_id = o.paypal_order_id
+					WHERE o.user_id = uc.user_id AND o.course_id = uc.course_id
+					  AND o.order_status = 'completed' AND NOT COALESCE(o.is_add_on, FALSE) AND o.resource_id IS NULL
+					ORDER BY o.completed_at DESC NULLS LAST, o.id DESC
+					LIMIT 1
+				) paid ON TRUE
 				ORDER BY uc.start_date DESC
 			`;
 

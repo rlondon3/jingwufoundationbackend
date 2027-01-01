@@ -540,7 +540,7 @@ const users_route = (app) => {
 			if (!req.user?.is_admin) {
 				return res
 					.status(200)
-					.json(enrollments.map(({ email, last_login, ...e }) => e));
+					.json(enrollments.map(({ email, last_login, amount_paid, ...e }) => e));
 			}
 			return res.status(200).json(enrollments);
 		} catch (error) {
