@@ -626,7 +626,9 @@ const blog_route = (app) => {
 			if (!playlist === !series) return res.status(400).json({ error: 'Give a playlist or a series' });
 			const pass = req.user?.is_admin || (await new MembershipStore(pool).seriesArticlesOpen(req.user.id));
 			const result = await pool.query(
-				`SELECT id, title, slug, excerpt, visibility, published_at
+				`SELECT id, title, slug, excerpt, visibility, published_at, linked_playlist_id,
+				        -- Where it sits in the Series: after this lesson (null: at the start of its playlist)
+				        (SELECT pv.lesson_id FROM playlist_videos pv WHERE pv.id = blog_posts.playlist_after_video_id) AS after_lesson_id
 				 FROM blog_posts
 				 WHERE status = 'published' AND ${
 						playlist
