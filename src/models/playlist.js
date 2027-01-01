@@ -537,8 +537,9 @@ class PlaylistStore {
 							v.source === 'cloudinary' ? v.private_id : null,
 							v.source === 'cloudinary' ? v.private_format : null,
 							v.source === 'cloudinary' ? url : null,
-							// A video scheduled for later stays scheduled, now as its lesson
-							v.publish_at || null,
+							// The lesson keeps the date its video came out (a video scheduled for
+							// later stays scheduled, now as its lesson)
+							v.publish_at || v.created_at || null,
 						]
 					)
 				).rows[0];
