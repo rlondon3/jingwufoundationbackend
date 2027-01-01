@@ -615,7 +615,8 @@ const blog_route = (app) => {
 	 */
 	/**
 	 * GET /members/articles/linked?playlist=ID or ?series=ID: the published
-	 * articles linked to that playlist or Series, oldest first. Series Pass
+	 * articles linked to that playlist or Series (a Series also lists those
+	 * placed in its playlist), oldest first. Series Pass
 	 * articles are listed for everyone, marked locked for those without access.
 	 */
 	app.get('/members/articles/linked', authenticationToken, async (req, res) => {
@@ -627,7 +628,12 @@ const blog_route = (app) => {
 			const result = await pool.query(
 				`SELECT id, title, slug, excerpt, visibility, published_at
 				 FROM blog_posts
-				 WHERE status = 'published' AND ${playlist ? 'linked_playlist_id' : 'linked_course_id'} = $1
+				 WHERE status = 'published' AND ${
+						playlist
+							? 'linked_playlist_id = $1'
+							: // A Series: its own articles, and those placed in its playlist
+								'(linked_course_id = $1 OR linked_playlist_id IN (SELECT id FROM playlists WHERE course_id = $1))'
+					}
 				 ORDER BY COALESCE(published_at, created_at)`,
 				[playlist || series]
 			);

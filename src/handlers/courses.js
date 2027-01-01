@@ -148,11 +148,45 @@ const courses_route = (app) => {
 	const lockForFeedback = (fb, l) =>
 		!fb || !l || l.locked || fb.done.has(l.id) ? l : { ...hideContent(l), locked: true, feedback_required: true };
 
+	/**
+	 * A Series' free videos: the lessons behind the first free_count videos of
+	 * its published playlist (those out now, in playlist order), the same ones
+	 * that play for every signed-in member on the dashboard
+	 */
+	const freeSeriesLessonIds = async (pool, courseId) => {
+		const r = await pool.query(
+			`SELECT pv.lesson_id, p.free_count
+			 FROM playlists p
+			 JOIN courses c ON c.id = p.course_id AND c.is_series AND c.is_published
+			 JOIN playlist_videos pv ON pv.playlist_id = p.id
+			 WHERE p.course_id = $1 AND p.status = 'published'
+			   AND NOT (pv.publish_at IS NOT NULL AND pv.publish_at > NOW())
+			 ORDER BY pv.position, pv.id`,
+			[courseId]
+		);
+		const free = r.rows.length ? r.rows[0].free_count : 0;
+		return new Set(r.rows.slice(0, free).map((v) => v.lesson_id).filter(Boolean));
+	};
+
+	/**
+	 * For a signed-in member the Series isn't open to: its free videos play
+	 * (marked free, with play links); every other lesson stays an outline
+	 */
+	const openFreeLessons = async (req, courseId, lessons) => {
+		const outline = (l) => (l ? hideContent(lockClosed(null, l)) : l);
+		if (!req.user?.id) return lessons.map(outline);
+		const freeIds = await freeSeriesLessonIds(req.app.locals.pool, courseId);
+		if (!freeIds.size) return lessons.map(outline);
+		const free = lessons.filter((l) => l && freeIds.has(l.id) && !lessonClosed(null, l)).map((l) => ({ ...l, free: true }));
+		const linked = new Map((await withPlayLinks(req.app.locals.pool, free)).map((l) => [l.id, l]));
+		return lessons.map((l) => (l && linked.has(l.id) ? linked.get(l.id) : outline(l)));
+	};
+
 	const lessonsForViewer = async (req, courseId, lessons) => {
 		const allowed =
 			req.user?.is_admin ||
 			(req.user?.id && courseId && (await new UserStore(req.app.locals.pool).isUserEnrolled(req.user.id, courseId)));
-		if (!allowed) return (lessons || []).map((l) => hideContent(lockClosed(null, l)));
+		if (!allowed) return courseId ? openFreeLessons(req, courseId, lessons || []) : (lessons || []).map((l) => hideContent(lockClosed(null, l)));
 		if (req.user?.is_admin) return lessons;
 		const gate = await new MembershipStore(req.app.locals.pool).lessonGate(req.user.id, courseId);
 		const fb = await pendingFeedback(req.app.locals.pool, req.user.id, courseId);
@@ -199,9 +233,14 @@ const courses_route = (app) => {
 						courseId
 					)));
 			if (!canViewContent) {
+				// An outline only, except a Series' free videos for signed-in members
+				const all = course.modules.flatMap((m) => m.lessons || []);
+				const shown = new Map(
+					(await openFreeLessons(req, courseId, all)).filter(Boolean).map((l) => [l.id, l])
+				);
 				course.modules = course.modules.map((module) => ({
 					...module,
-					lessons: (module.lessons || []).map((lesson) => (lesson ? hideContent(lockClosed(null, lesson)) : lesson)),
+					lessons: (module.lessons || []).map((lesson) => (lesson ? shown.get(lesson.id) || lesson : lesson)),
 				}));
 			} else if (!req.user?.is_admin) {
 				// Closed lessons stay outlines: scheduled, not released by the
